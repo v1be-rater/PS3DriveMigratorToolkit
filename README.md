@@ -80,7 +80,9 @@ sparse layout and xattr while the destination keeps its full-size geometry.
 - `python -m pip install -r requirements.txt` (installs `cryptography`)
 - **Administrator** rights (UAC) for physical-disk access; image browsing, preview, export,
   and synthetic-image editing do not require elevation
-- Both drives connected for migration (direct SATA ideal; USB dock works — identical bridge serials are OK)
+- One drive at a time is supported: capture the source PS3 HDD to a raw image, safely disconnect it,
+  then connect the destination SSD and migrate from that image. Simultaneous connection is optional
+  (direct SATA ideal; USB dock works — identical bridge serials are OK)
 - ~2 GB free host space for migration journal/logs, plus space for exported files, Live Browser
   edit journals, and the old-drive size if capturing a source image
 - Internet on first run (auto-downloads PS3HDDTool CLI v1.4.0, SHA-256 verified; no .NET install needed)
