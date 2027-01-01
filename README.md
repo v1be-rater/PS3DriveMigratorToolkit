@@ -23,9 +23,9 @@ layout for you.
 - Browse, preview, and export PS3 files; opt in to bounded, journaled live edits with undo support.
 - Run read-only filesystem audits before returning a migrated or edited drive to the console.
 
-![Sanitized demonstration of the PS3 Drive Migrator Toolkit migration workspace](docs/images/migration-overview.png)
+![PS3 Drive Migrator Toolkit 1.0.0 migration workspace](docs/images/migration-workspace-v1.0.0.png)
 
-*Sanitized demonstration view with synthetic drive details—no local paths, console keys, disk serials, or session data.*
+*Synthetic documentation view; no physical disk was opened, and no console keys, disk serials, or private session data are shown.*
 
 > Status: NAND (fat CECHA/B/C/E) path validated on a real console & drive set;
 > NOR/Slim (XTS-128) is supported by the same code paths (synthetic-tested upstream).

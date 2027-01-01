@@ -34,7 +34,7 @@ $files = @(
     'wpf/Core.cs', 'wpf/ProcessJob.cs', 'wpf/LiveBrowser.cs', 'wpf/MainWindow.xaml', 'wpf/MainWindow.xaml.cs',
     'wpf/PS3DriveMigratorWpf.csproj', 'wpf/ShotHelper.cs', 'wpf/Sign-Release.ps1',
     'wpf/Assets/app.ico', 'wpf/Assets/app.png', 'wpf/Assets/generate_logo.py',
-    'docs/images/migration-overview.png',
+    'docs/images/migration-workspace-v1.0.0.png',
     'vendor/PS3HDDTool/README.md',
     'vendor/PS3HDDTool/PS3HDDTool-CLI-v1.4.0-win-x64.zip',
     'vendor/PS3HDDTool/PS3HDDTool-v1.4.0-source.zip'
