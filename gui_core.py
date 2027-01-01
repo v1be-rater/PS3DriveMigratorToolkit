@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 APP_NAME = "PS3 Drive Migrator"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.0.0"
 HERE = Path(__file__).resolve().parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 IS_WIN = os.name == "nt"

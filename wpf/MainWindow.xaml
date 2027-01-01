@@ -3,7 +3,7 @@
 <Window x:Class="PS3DriveMigratorWpf.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="PS3 Drive Migrator Toolkit v1.4.0" Height="1020" Width="1680"
+        Title="PS3 Drive Migrator Toolkit v1.0.0" Height="1020" Width="1680"
         MinWidth="1100" MinHeight="820"
         WindowStartupLocation="Manual" Left="-8" Top="0" WindowState="Maximized" Icon="Assets/app.png"
         Background="{StaticResource AppBackground}"

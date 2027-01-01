@@ -11,7 +11,7 @@
     <Title>PS3 Drive Migrator Toolkit</Title>
     <Description>PS3 disk migration toolkit (native WPF front-end for ps3_drive_migrator.py).</Description>
     <Copyright>Copyright (c) 2026 PS3 Drive Migrator contributors; Mena/PhenomMod/Pheeeeenom; Onur Buyukcaglar and upstream contributors</Copyright>
-    <Version>1.4.0</Version>
+    <Version>1.0.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <Nullable>annotations</Nullable>
     <LangVersion>latest</LangVersion>

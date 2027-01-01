@@ -147,7 +147,7 @@ namespace PS3DriveMigratorWpf
             RefreshSourceStatus();
             RefreshEnvBadge();
             RefreshSessions();
-            LogLine($"PS3 Drive Migrator Toolkit v1.4.0 ready. Repo: {_here}");
+            LogLine($"PS3 Drive Migrator Toolkit v1.0.0 ready. Repo: {_here}");
             LogLine("Tip: the target disk is erased. Keep the old PS3 HDD / a full backup until the console boots cleanly.");
 
             // Elevate once if needed (deferred so the window paints first).
