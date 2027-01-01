@@ -53,13 +53,16 @@ sparse layout and xattr while the destination keeps its full-size geometry.
 - Takes both drives offline, builds `request.json`, runs **plan → copy → optional verify**
 - Streams live progress (phase, %, nodes) from the migration engine
 - Automatic **rollback** on failure + `recover` / `status` commands for the journal
+- Resume paused destination verification from the durable journal with fresh logs and cancellation
+  controls; exit 131 means **incomplete**, never successful migration or ordinary cancellation
 - `push-registry` helper: FTP-restores `xRegistry.sys` (accounts) on NOR consoles
 - `capture`: raw disk-to-image backup helper; optional on-the-fly decryption (`--decrypt --key ...`)
 - `decrypt-image`: decrypt a previously captured raw image later (once keys are available)
   to a plaintext image, offline (no admin/disk needed)
-- **Live Browser:** native UFS2 directory tree and file listing, bounded text/hex preview,
-  and streamed SHA-256 export from backup images or physical PS3 disks. Browsing is read-only
-  by default; separately opt-in editing supports bounded rename, overwrite, atomic multi-file batches,
+- **Live Browser:** native UFS2 directory tree and file listing, bounded text/hex and rendered
+  PNG/JPEG/BMP/GIF previews, streamed SHA-256 file export, and recursive folder export with a
+  versioned hash manifest from backup images or physical PS3 disks. Browsing is read-only by
+  default; separately opt-in editing supports bounded rename, overwrite, atomic multi-file batches,
   recursive folder imports, and file/recursive-folder deletion with source-bound undo journals and
   verified rollback.
 
@@ -192,7 +195,9 @@ path pickers in Settings (Auto re-detects `inputs\` + `sessions\` inside the rep
   **system/boot disk warnings**; source-vs-target size and same-disk guards; options
   (`Verify after copy`, `Pre-boot filesystem audit`, `Overwrite (--force)`); action buttons
   **Format + Migrate SSD**, **Format only**, **Migrate only**, **Audit FS only** and
-  **Recover journal...**, with an explicit destructive-operation confirmation dialog.
+  **Recover journal...**, with an explicit destructive-operation confirmation dialog. Verification
+  stays enabled by default; disabling it shows a persistent warning and requires an extra confirmation
+  because a finished copy without final verification is **unverified**.
 - **Backup tab:** source disk picker, output image path with estimated size / free-space /
   resume check, **Backup raw (encrypted)** and **Backup decrypted**, plus offline
   **Decrypt existing image...** (`decrypt-image`).
@@ -201,7 +206,7 @@ path pickers in Settings (Auto re-detects `inputs\` + `sessions\` inside the rep
   and individually confirmed; it provides same-directory rename, non-growing regular-file
   overwrite, atomic multi-file upload, recursive folder import, file/recursive-folder deletion, and
   journal-based undo. See [Live Browser](#live-browser).
-- **Tools & Sessions tab:** journal `status`/`recover` browser, `selftest`, `info`,
+- **Tools & Sessions tab:** journal `status`/`resume verification`/`recover` browser, `selftest`, `info`,
   `push-registry`, environment checklist (admin, Python, `cryptography`, engine CLI),
   and a **session history** list with Open folder / View progress / Load journal actions.
 - **Progress & log:** real numeric progress from the migration engine's NDJSON event
@@ -234,12 +239,26 @@ raw physical-disk access does.
    and open it read-only. Never initialize the disk in Windows. **Audit FS** on this tab runs the
    same read-only filesystem audit on the selected physical disk without changing the Migrate source.
 2. Navigate the directory tree and file list. **Preview** reads at most 64 KiB from the selected
-   regular file and displays printable UTF-8 as text or other data as hex.
-3. **Export** copies a regular file to a new host filename. Export is streamed, checks free space,
-   refuses to overwrite either an existing output or the source image, fsyncs the temporary file,
-   atomically finalizes it without clobbering another file, and reports its SHA-256. Sparse regions
-   become zero-filled bytes in the exported file. Symlinks, directories, and special inodes are not
-   exported as files.
+   regular file and displays printable UTF-8 as text or other data as hex. For PNG, JPEG, BMP, and
+   GIF candidates, WPF first requests a complete rendered preview capped at 16 MiB compressed,
+   16,384 pixels per axis, and 64 Mi decoded pixels, including every animated GIF frame. WPF fits
+   the decode within 1200×900 without upscaling or distorting aspect ratio; oversized, malformed,
+   or unsupported images fall back to the bounded text/hex view.
+3. **Export** copies a regular file to a new host filename, or a selected directory to one new host
+   directory. File export is streamed, checks free space, refuses to overwrite either an existing
+   output or the source image, fsyncs the temporary file, atomically finalizes it without clobbering
+   another file, and reports its SHA-256. Recursive export preflights the complete tree, preserves
+   nested and empty directories, streams and hashes every regular file, and publishes the directory
+   by no-clobber rename only after all content and its versioned SHA-256 manifest are durable.
+   WPF cancellation uses a fresh marker and pre-creates a unique empty sibling staging path before
+   launch. On Windows, direct CLI staging is created atomically with an owned NT directory handle;
+   failure/interruption cleanup compares that root identity and locks each descendant handle before
+   deletion; reparse-point children are removed as links without traversing their targets.
+   Non-Windows failure cleanup conservatively leaves staging for manual review. WPF
+   retains the original root identity and uses handle-bound, reparse-point-aware descendant cleanup
+   after forced process-tree cancellation, without deleting a successfully published output.
+   Sparse regions become exact zero-filled bytes. Cycles/shared directories, special inodes, sibling
+   output-name collisions, and depth over 256 are rejected instead of partially published.
 
 Read-only list, preview, and export open the source with read-only OS file modes and do not enable
 the UFS2 write path. Exported saves, licences, account data, filenames, and logs can be sensitive;
@@ -254,8 +273,14 @@ python live_browser.py list --image source.img --key inputs\eid_root_key --dir-i
 # Bounded regular-file preview; data is returned as base64 and optional UTF-8 text
 python live_browser.py preview --image source.img --key inputs\eid_root_key --ino 4 --length 4096
 
+# Bounded rendered image preview (base64 plus validated dimensions/MIME)
+python live_browser.py preview-image --image source.img --key inputs\eid_root_key --ino 4
+
 # Export to a new path; existing outputs are never overwritten
 python live_browser.py export --image source.img --key inputs\eid_root_key --ino 4 --out exported.txt
+
+# Recursively export to one NEW directory with a SHA-256 manifest
+python live_browser.py export-dir --image source.img --key inputs\eid_root_key --dir-ino 8 --out exported-folder
 ```
 
 Use `python live_browser.py <command> --help` for all arguments. Physical sources use `--disk N`
@@ -454,6 +479,7 @@ What happens:
 | `decrypt-image --image RAW.img --out PLAIN.img --key FILE [--crypto auto|nand|nor] [--force]` | Decrypt an existing raw encrypted capture later (offline, no admin) when keys become available. Auto-detects NAND/NOR from sector 0 when `--crypto auto`. |
 | `prepare-dest --dest N [--source M]` | Format a blank drive as a PS3 drive on the PC (partition table + fresh UFS2 + copy VFLASH/CACHE) — no PS3 needed |
 | `status --journal DIR` | Show saved migration journal state (needs no disk/key) |
+| `resume-verification --journal DIR --event-log NEW_LOG --cancel-file NEW_UNUSED_MARKER` | Revalidate saved endpoints/source hashes, restart full destination verification, and commit only after every check passes; no payload is recopied |
 | `recover --journal DIR` | Roll back an interrupted migration (writes destination) |
 
 ### Live Browser CLI (`live_browser.py`)
@@ -462,7 +488,9 @@ What happens:
 |---|---|
 | `list --image FILE --key FILE [--dir-ino N]` | Read-only JSON directory listing; `--disk N` selects a physical source |
 | `preview --ino N [--offset N] [--length N]` | Read at most 64 KiB from a regular file; returns base64 plus optional printable UTF-8 |
+| `preview-image --ino N` | Validate and return a complete bounded PNG/JPEG/BMP/GIF for rendered preview; invalid images remain available through text/hex preview |
 | `export --ino N --out FILE` | Stream a regular file to a new, no-clobber host output and report SHA-256 |
+| `export-dir --dir-ino N --out NEW_DIR [--cancel-file MARKER]` | Preflight and recursively export a complete tree, including empty folders and a versioned SHA-256 manifest; publish only on success and clean staging on cancellation/failure |
 | `rename`, `overwrite`, `upload` | Bounded live edits; require `--confirm EDIT`, `--backup-confirmed`, `--journal-dir DIR`, operation-specific stale-object checks, and source identity checks |
 | `rollback --journal FILE` | Restore and verify the latest unrolled mutation in one source-bound edit journal; also requires edit confirmation and backup acknowledgement |
 
@@ -485,7 +513,8 @@ migration-journal `status` / `recover`: a Live Browser edit journal must be reco
 --cli PATH              path to PS3HddTool.Migrate.exe (auto-downloaded)
 --yes                   skip the confirmation prompt
 --plan-only             stop after read-only plan
---verify                run direct-verify after a successful copy
+--verify                run direct-verify after a successful copy (default)
+--no-verify             skip final direct-verify; the finished copy remains UNVERIFIED
 --no-offline            don't call Set-Disk (you took disks offline manually)
 --allow-console-state   continue even if ConsoleStateRestoreRequired is true
 --source-recovery detached-directory   advanced orphan-recovery view
@@ -494,7 +523,10 @@ migration-journal `status` / `recover`: a Live Browser edit journal must be reco
 ```
 
 Exit codes: 0 ok; 2 usage/destination not prepared; 3 console state unresolved; other = CLI error
-(130 cancelled/rolled back, 4 recovery required, 5 integrity failure — see `copy.ndjson`).
+(130 cancelled/rolled back, **131 verification paused and incomplete**, 4 recovery required,
+5 integrity failure, 6 reporting failure — see `copy.ndjson`). After 131, keep the destination
+offline and unchanged, retain the journal, and either resume full verification with fresh log/marker
+paths or explicitly recover. Never edit `state.json` or treat the pause as a successful migration.
 
 ### `find-key` — HEN-only consoles (no ERK)
 

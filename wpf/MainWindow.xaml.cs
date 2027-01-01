@@ -126,6 +126,7 @@ namespace PS3DriveMigratorWpf
             AuditCheck.IsChecked = _cfg.Audit;
             ForceCheck.IsChecked = _cfg.Force;
             BackupDecryptCheck.IsChecked = _cfg.BackupDecrypt;
+            RefreshVerifyWarning();
 
             TargetCombo.ItemsSource = _allDisks;
             TargetCombo.DisplayMemberPath = "Label";
@@ -409,6 +410,12 @@ namespace PS3DriveMigratorWpf
                 catch (Exception ex) { SetStatus(SrcStatus, $"✗ Source image: {ex.Message}", false); }
             }
             RefreshTargetWarning();
+        }
+
+        private void RefreshVerifyWarning()
+        {
+            if (VerifyWarnBorder != null)
+                VerifyWarnBorder.Visibility = VerifyCheck.IsChecked == true ? Visibility.Collapsed : Visibility.Visible;
         }
 
         private void RefreshTargetWarning()
@@ -776,7 +783,7 @@ namespace PS3DriveMigratorWpf
             {
                 if (!_liveOpened || _liveSourceArgs == null) return "Open the Live Browser source read-only first.";
                 if (_pendingLiveCommand == null) return "No Live Browser operation was prepared.";
-                if (kind != "live-export" && !_liveEditArmed) return "Arm live edit and type EDIT first.";
+                if (kind is not ("live-export" or "live-export-dir") && !_liveEditArmed) return "Arm live edit and type EDIT first.";
             }
             bool needsDiskInventory = kind is "all" or "format" or "migrate" or "audit"
                 or "backup-raw" or "backup-decrypt" or "info"
@@ -862,7 +869,7 @@ namespace PS3DriveMigratorWpf
                 if (kind == "backup-decrypt" && !keyOk)
                     return "Decrypted backup requires a valid key file.";
             }
-            if (kind is "recover" or "status")
+            if (kind is "recover" or "status" or "resume-verification")
             {
                 if (Helper.ResolveJournalDir(JournalBox.Text) == null)
                     return "Select a valid journal folder (or a migrate session containing 'journal').";
@@ -902,17 +909,26 @@ namespace PS3DriveMigratorWpf
                 MessageBox.Show(body, title, MessageBoxButton.YesNo, img, MessageBoxResult.No,
                                 MessageBoxOptions.DefaultDesktopOnly) == MessageBoxResult.Yes;
 
+            if ((kind is "all" or "migrate") && VerifyCheck.IsChecked != true)
+            {
+                if (!Ask("Confirm UNVERIFIED migration",
+                    "Final verification is DISABLED. Finishing the copy will NOT mean the migration is verified.\n\n" +
+                    "Keep the destination offline and run full verification before using it, or roll it back. " +
+                    "The native engine will still preserve its journal and recovery checks.\n\nContinue without final verification?"))
+                    return false;
+            }
+
             switch (kind)
             {
                 case "all":
                     return Ask("Confirm: Format + Migrate",
-                        $"{targetLine}\nSource : {srcDesc}\nAction : ERASE this disk, PC-format it as a full-capacity PS3 drive, then migrate the source tree into it (with verify + pre-boot audit).{extra}\n\nDisk numbers can change after a reconnect — double-check capacity and serial. Continue?");
+                        $"{targetLine}\nSource : {srcDesc}\nAction : ERASE this disk, PC-format it as a full-capacity PS3 drive, then migrate the source tree into it. Final verification: {(VerifyCheck.IsChecked == true ? "ON" : "OFF — RESULT WILL BE UNVERIFIED")}; pre-boot audit: {(AuditCheck.IsChecked == true ? "ON" : "OFF")}.{extra}\n\nDisk numbers can change after a reconnect — double-check capacity and serial. Continue?");
                 case "format":
                     return Ask("Confirm: Format only (ERASE)",
                         $"{targetLine}\nSource : {srcDesc} (VFLASH/CACHE copy source)\nAction : ERASE this disk and write a fresh full-capacity PS3 UFS2 layout. No files are copied.{extra}\n\nDouble-check capacity and serial. Continue?");
                 case "migrate":
                     return Ask("Confirm: Migrate only",
-                        $"{targetLine}\nSource : {srcDesc}\nAction : Copy the source USERDATA tree into this PS3-prepared disk (journaled, rollback on failure; verify + audit per your options).{extra}\n\nContinue?");
+                        $"{targetLine}\nSource : {srcDesc}\nAction : Copy the source USERDATA tree into this PS3-prepared disk (journaled, rollback on failure). Final verification: {(VerifyCheck.IsChecked == true ? "ON" : "OFF — RESULT WILL BE UNVERIFIED")}; pre-boot audit: {(AuditCheck.IsChecked == true ? "ON" : "OFF")}.{extra}\n\nContinue?");
                 case "audit":
                 {
                     string looks = "";
@@ -921,6 +937,12 @@ namespace PS3DriveMigratorWpf
                     return Ask("Confirm: Audit filesystem (read-only)",
                         $"{targetLine}\nAction : READ-ONLY pre-boot audit of Disk {target.Disk} (superblock, every cylinder group, inode tree, link counts). Nothing is written and no formatting or migration will run.{looks}\n\nContinue?",
                         MessageBoxImage.Question);
+                }
+                case "resume-verification":
+                {
+                    var j = Helper.ResolveJournalDir(JournalBox.Text);
+                    return Ask("Confirm: Resume full verification",
+                        $"Journal: {j?.FullName}\n\nThis revalidates the original endpoints and saved source hashes, restarts FULL destination verification from 0%, then commits only if every check passes. No payload is recopied. Keep the destination offline and do not reformat it or edit state.json. A fresh event log and cancellation marker will be used. Continue?");
                 }
                 case "recover":
                 {
@@ -946,6 +968,8 @@ namespace PS3DriveMigratorWpf
                         MessageBoxImage.Question);
                 case "live-export":
                     return Ask("Confirm read-only export", _pendingLiveDescription + "\n\nThe source remains read-only; only the host output file is written. Continue?", MessageBoxImage.Question);
+                case "live-export-dir":
+                    return Ask("Confirm recursive read-only export", _pendingLiveDescription + "\n\nThe source remains read-only. A complete new host directory, including empty folders and a SHA-256 manifest, is published only after every file exports successfully. Continue?", MessageBoxImage.Question);
                 case "live-rename":
                 case "live-overwrite":
                 case "live-upload":
@@ -1002,10 +1026,24 @@ namespace PS3DriveMigratorWpf
 
             if (kind.StartsWith("live-", StringComparison.Ordinal))
             {
-                var command = _pendingLiveCommand.Select(x => x.Replace("{SESSION}", sess)).ToArray();
+                var command = _pendingLiveCommand.ToArray();
+                for (int i = 0; i < command.Length; i++)
+                {
+                    // Substitute only our dedicated generated arguments. A legal
+                    // user output path may itself contain the text {SESSION}.
+                    bool journalPlaceholder = i > 0 && command[i - 1] == "--journal-dir"
+                        && command[i] == "{SESSION}\\live-edit-journal";
+                    bool cancelPlaceholder = i > 0 && command[i - 1] == "--cancel-file"
+                        && command[i] == "{SESSION}\\live-export-dir.cancel";
+                    if (journalPlaceholder || cancelPlaceholder)
+                        command[i] = command[i].Replace("{SESSION}", sess);
+                }
+                if (kind == "live-export-dir")
+                    TrackLiveExportStaging(); // Pre-create and retain the original root identity before launch.
                 var liveCmd = Cmd(_liveBrowser);
                 liveCmd.AddRange(command);
-                steps.Add((KindTitle(kind), liveCmd, "live", null));
+                string liveCancel = kind == "live-export-dir" ? Path.Combine(sess, "live-export-dir.cancel") : null;
+                steps.Add((KindTitle(kind), liveCmd, "live", liveCancel));
             }
             else if (kind == "all")
             {
@@ -1021,7 +1059,7 @@ namespace PS3DriveMigratorWpf
                 if (imageMode) { m.Add("--source-image"); m.Add(srcVal); }
                 else { m.Add("--source"); m.Add(srcVal); AddIdentity(m, srcDisk, "expect-source"); }
                 if (VerifyCheck.IsChecked == true) m.Add("--verify");
-                steps.Add(("Migrate source -> target (with verify)", m, null, cancelFlag));
+                steps.Add((VerifyCheck.IsChecked == true ? "Migrate source -> target (with verify)" : "Migrate source -> target (UNVERIFIED copy)", m, null, cancelFlag));
                 if (AuditCheck.IsChecked == true)
                     steps.Add(("Pre-boot filesystem audit",
                         AuditCommand(),
@@ -1044,7 +1082,7 @@ namespace PS3DriveMigratorWpf
                 if (imageMode) { m.Add("--source-image"); m.Add(srcVal); }
                 else { m.Add("--source"); m.Add(srcVal); AddIdentity(m, srcDisk, "expect-source"); }
                 if (VerifyCheck.IsChecked == true) m.Add("--verify");
-                steps.Add(("Migrate source -> target (with verify)", m, null, cancelFlag));
+                steps.Add((VerifyCheck.IsChecked == true ? "Migrate source -> target (with verify)" : "Migrate source -> target (UNVERIFIED copy)", m, null, cancelFlag));
                 if (AuditCheck.IsChecked == true)
                     steps.Add(("Pre-boot filesystem audit",
                         AuditCommand(),
@@ -1071,6 +1109,15 @@ namespace PS3DriveMigratorWpf
                 var c = Cmd(_tool, "decrypt-image", "--image", DecInBox.Text.Trim(), "--out", DecOutBox.Text.Trim(),
                             "--key", key, "--crypto", crypto);
                 steps.Add(("Decrypt existing raw image", c, "decrypt-image", null));
+            }
+            else if (kind == "resume-verification")
+            {
+                var j = Helper.ResolveJournalDir(JournalBox.Text);
+                string resumeCancel = Path.Combine(sess, "resume-verification.cancel");
+                var c = Cmd(_tool, "resume-verification", "--journal", j.FullName,
+                    "--event-log", Path.Combine(sess, "resume-verification.ndjson"),
+                    "--cancel-file", resumeCancel, "--echo-events");
+                steps.Add(("Resume full destination verification", c, null, resumeCancel));
             }
             else if (kind == "recover")
             {
@@ -1159,6 +1206,7 @@ namespace PS3DriveMigratorWpf
             "migrate" => "Migrate only",
             "audit" => "Audit FS",
             "live-export" => "Live Browser export",
+            "live-export-dir" => "Live Browser recursive folder export",
             "live-rename" => "Live Browser rename",
             "live-overwrite" => "Live Browser overwrite",
             "live-upload" => "Live Browser upload",
@@ -1170,6 +1218,7 @@ namespace PS3DriveMigratorWpf
             "backup-decrypt" => "Backup (decrypted)",
             "decrypt" => "Decrypt image",
             "recover" => "Recover journal",
+            "resume-verification" => "Resume verification",
             "status" => "Journal status",
             "push-registry" => "Push xRegistry",
             "selftest" => "Selftest",
@@ -1236,7 +1285,7 @@ namespace PS3DriveMigratorWpf
         {
             _running = running;
             if (!running) _runningKind = "";
-            foreach (Button b in new[] { BtnAll, BtnFormat, BtnMigrate, BtnAudit, BtnRecover, BtnBkpRaw, BtnBkpDec, BtnDecrypt, BtnJStatus, BtnJRecover, BtnSelftest, BtnInfo, BtnPush })
+            foreach (Button b in new[] { BtnAll, BtnFormat, BtnMigrate, BtnAudit, BtnRecover, BtnBkpRaw, BtnBkpDec, BtnDecrypt, BtnJStatus, BtnJResume, BtnJRecover, BtnSelftest, BtnInfo, BtnPush })
             {
                 if (b != null) b.IsEnabled = !running;
             }
@@ -1462,11 +1511,15 @@ namespace PS3DriveMigratorWpf
                             failedStep = name;
                             if (finalRc == 4 || finalRc == 130 || finalRc == 131)
                             {
-                                string jdir = Path.Combine(sess, "migrate", "journal");
+                                string jdir = kind == "resume-verification"
+                                    ? args[args.IndexOf("--journal") + 1]
+                                    : Path.Combine(sess, "migrate", "journal");
                                 W("");
-                                W("RECOVERY NOTE: keep the destination offline and do not reformat it.");
+                                W("RECOVERY NOTE: keep the destination offline and do not reformat it or edit state.json.");
                                 W($"  Journal: {jdir}");
                                 W($"  Status : python ps3_drive_migrator.py status --journal \"{jdir}\"");
+                                if (finalRc == 131)
+                                    W($"  Resume : python ps3_drive_migrator.py resume-verification --journal \"{jdir}\" --event-log NEW_LOG --cancel-file NEW_UNUSED_MARKER");
                                 W($"  Recover: python ps3_drive_migrator.py recover --journal \"{jdir}\"");
                                 Dispatcher.Invoke(() => JournalBox.Text = jdir);
                             }
@@ -1488,13 +1541,16 @@ namespace PS3DriveMigratorWpf
                     try { W("ERROR: " + ex); } catch { }
                 }
             }
-            bool cancelled = _cancelKind.Length > 0 || finalRc == 130 || finalRc == 131;
+            CleanupLiveExportStaging();
+            bool verificationPaused = finalRc == 131;
+            bool cancelled = !verificationPaused && (_cancelKind.Length > 0 || finalRc == 130);
             WriteSessionMeta(sess, new Dictionary<string, object>
             {
-                ["status"] = auditFailed ? "audit-failed" : ok ? "ok" : (cancelled ? "cancelled" : "failed"),
+                ["status"] = auditFailed ? "audit-failed" : ok ? "ok" : verificationPaused ? "verification-paused" : (cancelled ? "cancelled" : "failed"),
                 ["finished"] = DateTime.Now.ToString("o"),
                 ["exit_code"] = finalRc,
-                ["summary"] = auditFailed ? "completed with AUDIT FAIL (see preboot_audit.txt)" : ok ? "completed" : $"failed in {failedStep} (exit {finalRc})",
+                ["summary"] = auditFailed ? "completed with AUDIT FAIL (see preboot_audit.txt)" : ok ? "completed"
+                    : verificationPaused ? "verification paused — incomplete; resume or roll back" : $"failed in {failedStep} (exit {finalRc})",
             });
             Dispatcher.Invoke(() =>
             {
@@ -1507,7 +1563,20 @@ namespace PS3DriveMigratorWpf
 
         private void Finish(bool ok, int rc, string sess, string failedStep, bool cancelled, string title, bool auditFailed = false)
         {
-            if (auditFailed)
+            if (rc == 131)
+            {
+                StatusText.Text = "Verification paused — migration INCOMPLETE";
+                SetProgress(null, "Verification paused — incomplete", "Resume full verification or explicitly recover the destination");
+                LogLine("");
+                LogLine($"VERIFICATION PAUSED (exit 131). This is not successful completion. Session: {sess}");
+                MessageBox.Show("Verification is PAUSED and the migration is INCOMPLETE (exit 131).\n\n" +
+                    "Keep the destination offline, retain the journal, and do not edit state.json. " +
+                    "Use Tools & Sessions → Resume verification to restart full destination checks with fresh logs, " +
+                    "or Recover journal to roll back explicitly. Do not start another copy.\n\n" +
+                    $"The original journal has been loaded into Tools & Sessions.\nSession:\n{sess}",
+                    title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else if (auditFailed)
             {
                 StatusText.Text = "Completed — but pre-boot audit reported FAIL (see log)";
                 SetProgress(1.0, "Audit complete: FAIL", "See preboot_audit.txt in the session folder");
@@ -1552,6 +1621,7 @@ namespace PS3DriveMigratorWpf
         }
         private void SrcDisk_Changed(object sender, SelectionChangedEventArgs e) => RefreshSourceStatus();
         private void Target_Changed(object sender, SelectionChangedEventArgs e) => RefreshTargetWarning();
+        private void VerifyCheck_Changed(object sender, RoutedEventArgs e) => RefreshVerifyWarning();
         private void Backup_Changed(object sender, EventArgs e) => RefreshBackupStatus();
         private void Backup_Changed(object sender, TextChangedEventArgs e) => RefreshBackupStatus();
         private void Refresh_Click(object sender, RoutedEventArgs e) => RefreshDisks();
@@ -1565,6 +1635,7 @@ namespace PS3DriveMigratorWpf
         private void BackupDec_Click(object s, RoutedEventArgs e) => Start("backup-decrypt");
         private void Decrypt_Click(object s, RoutedEventArgs e) => Start("decrypt");
         private void JStatus_Click(object s, RoutedEventArgs e) => Start("status");
+        private void JResume_Click(object s, RoutedEventArgs e) => Start("resume-verification");
         private void JRecover_Click(object s, RoutedEventArgs e) => Start("recover");
         private void Selftest_Click(object s, RoutedEventArgs e) => Start("selftest");
         private void Info_Click(object s, RoutedEventArgs e) => Start("info");
@@ -1760,7 +1831,28 @@ namespace PS3DriveMigratorWpf
             if (r == null) { MessageBox.Show("Select a session row first.", "Session progress"); return; }
             string c = Path.Combine(r.Path, "migrate", "copy.ndjson");
             string v = Path.Combine(r.Path, "migrate", "verify.ndjson");
-            if (!File.Exists(c)) { MessageBox.Show("No copy.ndjson found in that session.", "Session progress"); return; }
+            string resume = Path.Combine(r.Path, "resume-verification.ndjson");
+            if (File.Exists(resume))
+            {
+                var resumed = new ProgressTracker(Prog.ResumeVerifyFlow);
+                try
+                {
+                    foreach (string line in File.ReadLines(resume))
+                    {
+                        if (string.IsNullOrWhiteSpace(line)) continue;
+                        try { using var doc = JsonDocument.Parse(line); resumed.OnEvent(doc.RootElement); } catch { }
+                    }
+                }
+                catch { }
+                var snap = resumed.Snapshot();
+                string resumeLabel = "Resume verification: " + snap.Label;
+                LogLine("");
+                LogLine($"Session {Path.GetFileName(r.Path)}: ~{snap.Fraction * 100:0.0}% — {resumeLabel} — {snap.Detail}");
+                LogLine("  Full log: " + Path.Combine(r.Path, "run.log"));
+                SetProgress(snap.Fraction, resumeLabel, snap.Detail);
+                return;
+            }
+            if (!File.Exists(c)) { MessageBox.Show("No copy.ndjson or resume-verification.ndjson found in that session.", "Session progress"); return; }
             // Best-effort: replay both NDJSON logs through the tracker.
             var run = new ProgressTracker(Prog.RunFlow);
             var ver = new ProgressTracker(Prog.VerifyFlow);

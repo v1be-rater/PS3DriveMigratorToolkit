@@ -598,9 +598,16 @@ class MigratorGUI(tk.Tk):
             (self.audit_var, "Pre-boot filesystem audit", "Scan all CG bitmaps, cluster maps and the inode tree before booting the PS3."),
             (self.force_var, "Overwrite target (--force)", "Allow PC-formatting a target that is not blank."),
         ):
-            cb = ttk.Checkbutton(opts, text=text, variable=var)
+            cb = ttk.Checkbutton(opts, text=text, variable=var,
+                                 command=self._refresh_verify_warning if var is self.verify_var else None)
             cb.pack(side="left", padx=(0, 18))
             ToolTip(cb, tip)
+        self.verify_warning = ttk.Label(
+            b2, style="Warn.TLabel", wraplength=920, justify="left", padding=(6, 4),
+            text="⚠ Final verification is OFF. A completed copy is NOT a verified migration. "
+                 "Keep the destination offline until full verification or rollback completes.")
+        self.verify_warning.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        self._refresh_verify_warning()
 
         # Actions card
         act = Card(tab, "3. Run")
@@ -699,13 +706,18 @@ class MigratorGUI(tk.Tk):
         jact.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.btn_jstatus = ttk.Button(jact, text="Check status", command=lambda: self.start("status"))
         self.btn_jstatus.pack(side="left", padx=(0, 8))
+        self.btn_jresume = ttk.Button(jact, text="Resume verification...",
+                                      command=lambda: self.start("resume-verification"))
+        self.btn_jresume.pack(side="left", padx=(0, 8))
         self.btn_jrecover = ttk.Button(jact, text="Recover journal", style="Danger.TButton",
                                        command=lambda: self.start("recover"))
         self.btn_jrecover.pack(side="left")
         ToolTip(self.btn_jstatus, "Read the saved journal snapshot (no disk/key opened).")
+        ToolTip(self.btn_jresume, "Restart full destination verification from a durable paused checkpoint. "
+                "Uses fresh logs/marker, recopies no payload, and requires the destination to remain offline.")
         ToolTip(self.btn_jrecover, "Restore an unfinished destination from its journal. "
                 "Keep the destination offline and do not reformat it first.")
-        self._buttons += [self.btn_jstatus, self.btn_jrecover]
+        self._buttons += [self.btn_jstatus, self.btn_jresume, self.btn_jrecover]
 
         card2 = Card(tab, "Diagnostics & console helpers")
         card2.grid(row=1, column=0, sticky="ew", pady=(0, 10))
@@ -1005,6 +1017,12 @@ class MigratorGUI(tk.Tk):
         else:
             self.bkp_free_var.set("")
 
+    def _refresh_verify_warning(self):
+        if self.verify_var.get():
+            self.verify_warning.grid_remove()
+        else:
+            self.verify_warning.grid()
+
     def _refresh_target_warning(self):
         t = self.disk_map.get(self.disk_var.get())
         src_bytes = None
@@ -1284,7 +1302,7 @@ class MigratorGUI(tk.Tk):
                 raise ValueError(" ".join(blockers))
             if kind == "backup-decrypt" and not ki["ok"]:
                 raise ValueError("Decrypted backup requires a valid key file.")
-        if kind in ("recover", "status"):
+        if kind in ("recover", "status", "resume-verification"):
             if not C.resolve_journal(self.journal_var.get()):
                 raise ValueError("Select a valid journal folder (or a migrate session containing 'journal').")
         if kind == "push-registry":
@@ -1294,6 +1312,13 @@ class MigratorGUI(tk.Tk):
         return key, reg, target, src_kind, src_img, src_disk
 
     def _confirm(self, kind: str, key, reg, target, src_kind, src_img, src_disk) -> bool:
+        if kind in ("all", "migrate") and not self.verify_var.get():
+            if not messagebox.askyesno(
+                "Confirm UNVERIFIED migration",
+                "Final verification is DISABLED. Finishing the copy will NOT mean the migration is verified.\n\n"
+                "Keep the destination offline and run full verification before using it, or roll it back. "
+                "Continue without final verification?", parent=self):
+                return False
         if kind in ("all", "format", "migrate"):
             n = int(target["disk"])
             what = {"all": "PC-format (ERASE) AND migrate into",
@@ -1306,6 +1331,9 @@ class MigratorGUI(tk.Tk):
                 extra += "\n⚠ This target already has a PS3 filesystem — formatting will erase it."
             if target.get("system"):
                 extra += "\n⚠ THIS IS THE WINDOWS SYSTEM DISK."
+            if kind != "format":
+                extra += ("\nFinal verification: " + ("ON" if self.verify_var.get() else "OFF — RESULT WILL BE UNVERIFIED")
+                          + "; pre-boot audit: " + ("ON" if self.audit_var.get() else "OFF") + ".")
             return messagebox.askyesno(
                 "Confirm target disk",
                 f"Target : Disk {n} — {(target.get('vendor') or '')} {(target.get('product') or '')}\n"
@@ -1333,6 +1361,15 @@ class MigratorGUI(tk.Tk):
                 f"Input : {self.dec_in_var.get().strip()}\n"
                 f"Output: {self.dec_out_var.get().strip()}\n\n"
                 "This writes a full-size plaintext image (no disk is modified). Continue?", parent=self)
+        if kind == "resume-verification":
+            j = C.resolve_journal(self.journal_var.get())
+            return messagebox.askyesno(
+                "Confirm full verification resume",
+                f"Journal: {j}\n\n"
+                "This revalidates the original endpoints and saved source hashes, restarts FULL destination "
+                "verification from 0%, then commits only if every check passes. No payload is recopied. "
+                "Keep the destination offline and do not reformat it or edit state.json. Fresh event-log and "
+                "cancellation-marker paths will be used. Continue?", parent=self)
         if kind == "recover":
             j = C.resolve_journal(self.journal_var.get())
             return messagebox.askyesno(
@@ -1406,7 +1443,8 @@ class MigratorGUI(tk.Tk):
                                    force=self.force_var.get()), "prepare")
             mig_sess = sess / "migrate"
             cancel_flag = mig_sess / "cancel.flag"
-            add("Migrate source → target (with verify)",
+            add("Migrate source → target (with verify)" if self.verify_var.get()
+                else "Migrate source → target (UNVERIFIED copy)",
                 C.migrate_cmd(py, TOOL, target["disk"], src_kind, src_val, key, reg,
                               mig_sess, verify=self.verify_var.get()), None, cancel_flag)
             if self.audit_var.get():
@@ -1419,7 +1457,8 @@ class MigratorGUI(tk.Tk):
         elif kind == "migrate":
             mig_sess = sess / "migrate"
             cancel_flag = mig_sess / "cancel.flag"
-            add("Migrate source → target (with verify)",
+            add("Migrate source → target (with verify)" if self.verify_var.get()
+                else "Migrate source → target (UNVERIFIED copy)",
                 C.migrate_cmd(py, TOOL, target["disk"], src_kind, src_val, key, reg,
                               mig_sess, verify=self.verify_var.get()), None, cancel_flag)
             if self.audit_var.get():
@@ -1441,6 +1480,13 @@ class MigratorGUI(tk.Tk):
                 C.decrypt_image_cmd(py, TOOL, self.dec_in_var.get().strip(),
                                     self.dec_out_var.get().strip(), key, crypto,
                                     force=False), pkind)
+        elif kind == "resume-verification":
+            j = C.resolve_journal(self.journal_var.get())
+            cancel_file = sess / "resume-verification.cancel"
+            add("Resume full destination verification",
+                C.resume_verification_cmd(
+                    py, TOOL, j, event_log=sess / "resume-verification.ndjson",
+                    cancel_file=cancel_file, echo_events=True), None, cancel_file)
         elif kind == "recover":
             j = C.resolve_journal(self.journal_var.get())
             add("Recover journal", C.recover_cmd(py, TOOL, j))
@@ -1593,11 +1639,14 @@ class MigratorGUI(tk.Tk):
                         ok = False
                         failed_step = name
                         if rc in (4, 130, 131):
-                            jdir = sess / "migrate" / "journal"
+                            jdir = (Path(cmd[cmd.index("--journal") + 1])
+                                    if kind == "resume-verification" else sess / "migrate" / "journal")
                             w("")
-                            w("RECOVERY NOTE: keep the destination offline and do not reformat it.")
+                            w("RECOVERY NOTE: keep the destination offline and do not reformat it or edit state.json.")
                             w(f"  Journal: {jdir}")
                             w(f"  Status : python ps3_drive_migrator.py status --journal \"{jdir}\"")
+                            if rc == 131:
+                                w(f"  Resume : python ps3_drive_migrator.py resume-verification --journal \"{jdir}\" --event-log NEW_LOG --cancel-file NEW_UNUSED_MARKER")
                             w(f"  Recover: python ps3_drive_migrator.py recover --journal \"{jdir}\"")
                             self.q.put(("recover_hint", str(jdir)))
                         break
@@ -1621,14 +1670,18 @@ class MigratorGUI(tk.Tk):
         finally:
             with self._worker_lock:
                 self._worker_proc = None
+            verification_paused = final_rc == 131
             self._write_session_meta(sess, {
-                "status": "ok" if ok else ("cancelled" if self._cancel_kind else "failed"),
+                "status": ("ok" if ok else "verification-paused" if verification_paused
+                           else "cancelled" if self._cancel_kind else "failed"),
                 "finished": datetime.now().isoformat(timespec="seconds"),
                 "exit_code": final_rc,
-                "summary": "completed" if ok else f"failed in {failed_step} (exit {final_rc})",
+                "summary": ("completed" if ok else "verification paused — incomplete; resume or roll back"
+                            if verification_paused else f"failed in {failed_step} (exit {final_rc})"),
             })
             self.q.put(("done", ok, final_rc, str(sess), failed_step,
-                        bool(self._cancel_kind), C.KIND_LABELS.get(kind, kind)))
+                        bool(self._cancel_kind) and not verification_paused,
+                        C.KIND_LABELS.get(kind, kind)))
 
     # ───────────────────────────── queue polling ─────────────────────────────
     def _poll_queue(self):
@@ -1657,7 +1710,20 @@ class MigratorGUI(tk.Tk):
                 cancelled: bool, title: str):
         self._set_running(False)
         self.refresh_sessions(quiet=True)
-        if ok:
+        if rc == 131:
+            self.status_var.set("Verification paused — migration INCOMPLETE")
+            self._set_progress(None, "Verification paused — incomplete",
+                               "Resume full verification or explicitly recover the destination")
+            self.log_line("")
+            self.log_line(f"VERIFICATION PAUSED (exit 131). This is not successful completion. Session: {sess}")
+            messagebox.showwarning(
+                title,
+                "Verification is PAUSED and the migration is INCOMPLETE (exit 131).\n\n"
+                "Keep the destination offline, retain the journal, and do not edit state.json. "
+                "Use Resume verification to restart full destination checks with fresh logs, or Recover journal "
+                "to roll back explicitly. Do not start another copy.\n\n"
+                f"The original journal has been loaded into Tools & Sessions.\nSession:\n{sess}", parent=self)
+        elif ok:
             self.status_var.set("Done — all steps succeeded")
             self._set_progress(1.0, "Complete", "")
             self.log_line("")
@@ -1665,7 +1731,7 @@ class MigratorGUI(tk.Tk):
             messagebox.showinfo(title, f"All steps completed successfully.\n\nSession:\n{sess}\n\n"
                                 "See the session folder for logs and results.", parent=self)
         else:
-            what = "Cancelled" if cancelled or rc in (130, 131) else "Failed"
+            what = "Cancelled" if cancelled or rc == 130 else "Failed"
             self.status_var.set(f"{what} (exit {rc})")
             self._set_progress(None, f"{what}: {failed_step or 'worker'} (exit {rc})", "")
             self.log_line("")
@@ -1730,14 +1796,19 @@ class MigratorGUI(tk.Tk):
         p = Path(r["path"])
         c = p / "migrate" / "copy.ndjson"
         v = p / "migrate" / "verify.ndjson"
-        if not c.is_file():
-            messagebox.showinfo("Session progress", "No copy.ndjson found in that session.", parent=self)
+        resume = p / "resume-verification.ndjson"
+        if not c.is_file() and not resume.is_file():
+            messagebox.showinfo("Session progress", "No copy.ndjson or resume-verification.ndjson found in that session.", parent=self)
             return
-        s = C.session_progress_from_ndjson({"copy": c, "verify": v if v.is_file() else None})
+        s = C.session_progress_from_ndjson({
+            "copy": c if c.is_file() else None,
+            "verify": v if v.is_file() else None,
+            "resume": resume if resume.is_file() else None,
+        })
         self.log_line("")
         self.log_line(f"Session {r['name']}: ~{100 * s['fraction']:.1f}% — {s['label']} — {s['detail']}")
-        full = p / "migrate.log"
-        self.log_line(f"  Full log: {full if full.is_file() else c}")
+        full = p / ("run.log" if resume.is_file() else "migrate.log")
+        self.log_line(f"  Full log: {full if full.is_file() else (resume if resume.is_file() else c)}")
         self._set_progress(s["fraction"], s["label"], s["detail"])
 
     # ───────────────────────────── close ─────────────────────────────

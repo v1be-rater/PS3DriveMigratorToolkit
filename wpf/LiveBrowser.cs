@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
 namespace PS3DriveMigratorWpf
@@ -21,6 +22,7 @@ namespace PS3DriveMigratorWpf
     public partial class MainWindow
     {
         private const int LivePreviewLimit = 64 * 1024;
+        private const int LiveImagePreviewLimit = 16 * 1024 * 1024;
         private const long LiveUploadLimit = 68_753_227_776; // UFS2 direct + single + double indirect maximum.
         private const int LiveOverwriteLimit = 64 * 1024 * 1024;
 
@@ -61,6 +63,9 @@ namespace PS3DriveMigratorWpf
         private string _lastLiveJournal = "";
         private List<string> _pendingLiveCommand;
         private string _pendingLiveDescription = "";
+        private string _liveExportStaging = "";
+        private string _liveExportOutput = "";
+        private Microsoft.Win32.SafeHandles.SafeFileHandle _liveExportStagingHandle;
 
         private void InitLiveBrowser()
         {
@@ -85,6 +90,14 @@ namespace PS3DriveMigratorWpf
 
         private void LiveSource_Changed(object sender, RoutedEventArgs e) => ResetLiveBrowser();
 
+        private void ClearLivePreview()
+        {
+            LivePreviewBox.Clear();
+            LivePreviewImage.Source = null;
+            LiveImageScroll.Visibility = Visibility.Collapsed;
+            LivePreviewBox.Visibility = Visibility.Visible;
+        }
+
         private void ResetLiveBrowser()
         {
             _liveOpened = false;
@@ -95,11 +108,15 @@ namespace PS3DriveMigratorWpf
             _lastLiveJournal = "";
             _pendingLiveCommand = null;
             _pendingLiveDescription = "";
+            _liveExportStaging = "";
+            _liveExportOutput = "";
+            _liveExportStagingHandle?.Dispose();
+            _liveExportStagingHandle = null;
             _liveFiles.Clear();
             LiveTree.Items.Clear();
             LivePathText.Text = "Not open";
             LiveMetadata.Text = "Open a source to inspect inode metadata.";
-            LivePreviewBox.Clear();
+            ClearLivePreview();
             LiveDetailsTabs.SelectedIndex = 0;
             LiveStatus.Text = "Read-only idle";
             BtnLiveEditToggle.IsEnabled = false;
@@ -334,7 +351,7 @@ namespace PS3DriveMigratorWpf
             // Never leave entries from the old directory actionable under a new path.
             _liveCurrent = null;
             _liveFiles.Clear();
-            LivePreviewBox.Clear();
+            ClearLivePreview();
             LiveDetailsTabs.SelectedIndex = 0;
             LiveMetadata.Text = "Loading directory inode " + node.Ino + "…";
             LivePathText.Text = node.Path;
@@ -352,7 +369,7 @@ namespace PS3DriveMigratorWpf
             LivePathText.Text = node.Path;
             _liveFiles.Clear();
             foreach (var entry in node.Entries) _liveFiles.Add(entry);
-            LivePreviewBox.Clear();
+            ClearLivePreview();
             LiveDetailsTabs.SelectedIndex = 0;
             LiveMetadata.Text = $"Directory: {node.Path}\nInode: {node.Ino}\nEntries: {node.Entries.Count}\n\nSelect a file for metadata, preview or export.";
         }
@@ -368,7 +385,7 @@ namespace PS3DriveMigratorWpf
             catch { modified = entry.Mtime + " (raw timestamp)"; }
             LiveMetadata.Text = $"Name: {entry.Name}\nType: {entry.Kind}\nInode: {entry.Ino}\nSize: {entry.Size:N0} bytes\n" +
                                 $"Mode: {Convert.ToString(entry.Mode, 8)}  Links: {entry.Nlink}\nAllocated: {entry.Blocks512:N0} sectors\nModified: {modified}";
-            LivePreviewBox.Clear();
+            ClearLivePreview();
             LiveDetailsTabs.SelectedIndex = 0;
         }
 
@@ -389,9 +406,43 @@ namespace PS3DriveMigratorWpf
         {
             var entry = SelectedLiveEntry();
             if (entry == null || entry.Kind != "file" || !_liveOpened || _liveBusy) return;
+            ClearLivePreview();
+            string extension = Path.GetExtension(entry.Name).ToLowerInvariant();
+            bool imageCandidate = extension is ".png" or ".jpg" or ".jpeg" or ".bmp" or ".gif";
             try
             {
-                SetLiveBusy(true, "Reading bounded preview...");
+                SetLiveBusy(true, imageCandidate ? "Reading bounded rendered image preview..." : "Reading bounded preview...");
+                if (imageCandidate)
+                {
+                    try
+                    {
+                        if (entry.Size > LiveImagePreviewLimit)
+                            throw new InvalidOperationException($"Rendered image previews are limited to {Prog.HumanBytes(LiveImagePreviewLimit)} compressed bytes.");
+                        var imageArgs = new List<string> { "preview-image" };
+                        imageArgs.AddRange(_liveSourceArgs);
+                        imageArgs.Add("--ino"); imageArgs.Add(entry.Ino.ToString());
+                        string imageJson = await Task.Run(() => RunLiveJson(imageArgs));
+                        using var imageDoc = JsonDocument.Parse(imageJson);
+                        var imageRoot = imageDoc.RootElement;
+                        byte[] bytes = Convert.FromBase64String(imageRoot.GetProperty("data_b64").GetString() ?? "");
+                        var image = DecodeLiveImage(bytes, imageRoot.GetProperty("width").GetInt32(),
+                            imageRoot.GetProperty("height").GetInt32());
+                        LivePreviewImage.Source = image;
+                        LivePreviewBox.Visibility = Visibility.Collapsed;
+                        LiveImageScroll.Visibility = Visibility.Visible;
+                        LiveDetailsTabs.SelectedItem = LivePreviewTab;
+                        LiveStatus.Text = $"Rendered {extension} preview · {bytes.Length:N0} compressed bytes · aspect-preserving decode within 1200×900 pixels";
+                        return;
+                    }
+                    catch (Exception imageError)
+                    {
+                        ClearLivePreview();
+                        LivePreviewBox.Text = "Rendered image preview unavailable: " + imageError.Message +
+                            "\n\nShowing the bounded text/hex fallback instead.\n\n";
+                        LiveStatus.Text = "Image preview failed; using bounded text/hex fallback";
+                    }
+                }
+
                 var args = new List<string> { "preview" };
                 args.AddRange(_liveSourceArgs);
                 args.Add("--ino"); args.Add(entry.Ino.ToString());
@@ -400,14 +451,34 @@ namespace PS3DriveMigratorWpf
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 if (root.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String)
-                    LivePreviewBox.Text = text.GetString();
+                    LivePreviewBox.Text += text.GetString();
                 else
-                    LivePreviewBox.Text = HexDump(Convert.FromBase64String(root.GetProperty("data_b64").GetString() ?? ""));
+                    LivePreviewBox.Text += HexDump(Convert.FromBase64String(root.GetProperty("data_b64").GetString() ?? ""));
                 LiveDetailsTabs.SelectedItem = LivePreviewTab;
                 LiveStatus.Text = $"Preview: first {LivePreviewLimit:N0} bytes maximum";
             }
             catch (Exception ex) { LiveStatus.Text = "Preview failed: " + ex.Message; }
             finally { SetLiveBusy(false); }
+        }
+
+        private static BitmapImage DecodeLiveImage(byte[] data, int pixelWidth, int pixelHeight)
+        {
+            // The backend validates magic, complete structure, every frame's
+            // dimensions and its compressed cap. Fit within the decode budget
+            // without upscaling or distorting the source aspect ratio.
+            using var stream = new MemoryStream(data, writable: false);
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            if (pixelWidth > 1200 && pixelWidth / 1200.0 >= pixelHeight / 900.0)
+                image.DecodePixelWidth = 1200;
+            else if (pixelHeight > 900)
+                image.DecodePixelHeight = 900;
+            image.StreamSource = stream;
+            image.EndInit();
+            image.Freeze();
+            return image;
         }
 
         private static string HexDump(byte[] data)
@@ -432,19 +503,58 @@ namespace PS3DriveMigratorWpf
         private void LiveExport_Click(object sender, RoutedEventArgs e)
         {
             var entry = SelectedLiveEntry();
-            if (entry == null || entry.Kind != "file" || !_liveOpened || _running) return;
-            var d = new SaveFileDialog { Title = "Export PS3 file (no overwrite)", FileName = entry.Name, OverwritePrompt = false };
-            if (d.ShowDialog() != true) return;
-            if (File.Exists(d.FileName) || File.Exists(d.FileName + ".part"))
+            if (entry == null || entry.Kind is not ("file" or "directory") || !_liveOpened || _running) return;
+            if (entry.Kind == "file")
             {
-                MessageBox.Show("Choose a new filename. Export never overwrites an existing file.", "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                var d = new SaveFileDialog { Title = "Export PS3 file (no overwrite)", FileName = entry.Name, OverwritePrompt = false };
+                if (d.ShowDialog() != true) return;
+                if (File.Exists(d.FileName) || File.Exists(d.FileName + ".part"))
+                {
+                    MessageBox.Show("Choose a new filename. Export never overwrites an existing file.", "Export", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var command = new List<string> { "export" };
+                command.AddRange(_liveSourceArgs);
+                command.Add("--ino"); command.Add(entry.Ino.ToString());
+                command.Add("--out"); command.Add(d.FileName);
+                StartLiveCommand("live-export", command, $"Export inode {entry.Ino} ({entry.Name}, {Prog.HumanBytes(entry.Size)}) to {d.FileName}");
                 return;
             }
-            var command = new List<string> { "export" };
-            command.AddRange(_liveSourceArgs);
-            command.Add("--ino"); command.Add(entry.Ino.ToString());
-            command.Add("--out"); command.Add(d.FileName);
-            StartLiveCommand("live-export", command, $"Export inode {entry.Ino} ({entry.Name}, {Prog.HumanBytes(entry.Size)}) to {d.FileName}");
+
+            var parentDialog = new OpenFolderDialog { Title = "Select the parent folder for the recursive export" };
+            if (parentDialog.ShowDialog() != true || string.IsNullOrWhiteSpace(parentDialog.FolderName)) return;
+            string defaultName = SafeLiveHostFolderName(entry.Name, entry.Ino);
+            string name = LiveTextPrompt("Export whole folder", "New host folder name (must not already exist):", defaultName);
+            if (string.IsNullOrWhiteSpace(name)) return;
+            string output;
+            try { output = Path.GetFullPath(Path.Combine(parentDialog.FolderName, name)); }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Choose a valid Windows folder name: " + ex.Message, "Export folder", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (File.Exists(output) || Directory.Exists(output))
+            {
+                MessageBox.Show("Choose a new folder name. Recursive export never overwrites or merges an existing output.", "Export folder", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            var directoryCommand = new List<string> { "export-dir" };
+            directoryCommand.AddRange(_liveSourceArgs);
+            directoryCommand.Add("--dir-ino"); directoryCommand.Add(entry.Ino.ToString());
+            directoryCommand.Add("--out"); directoryCommand.Add(output);
+            string staging = Path.Combine(Path.GetDirectoryName(output) ?? parentDialog.FolderName,
+                ".ps3-export-" + Guid.NewGuid().ToString("N") + ".part");
+            directoryCommand.Add("--staging-dir"); directoryCommand.Add(staging);
+            directoryCommand.Add("--cancel-file"); directoryCommand.Add("{SESSION}\\live-export-dir.cancel");
+            StartLiveCommand("live-export-dir", directoryCommand,
+                $"RECURSIVELY EXPORT folder inode {entry.Ino} ({entry.Name}) to the NEW host directory {output}. Empty folders are preserved; every regular file is streamed and SHA-256 manifested.");
+        }
+
+        private static string SafeLiveHostFolderName(string name, long ino)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            string safe = new string(name.Select(c => invalid.Contains(c) || char.IsControl(c) ? '_' : c).ToArray()).Trim().TrimEnd('.');
+            return string.IsNullOrWhiteSpace(safe) || safe is "." or ".." ? $"ps3-folder-{ino}" : safe;
         }
 
         private void LiveEditToggle_Click(object sender, RoutedEventArgs e)
@@ -558,6 +668,15 @@ namespace PS3DriveMigratorWpf
         private void StartLiveCommand(string kind, List<string> command, string description)
         {
             if (_running || !_liveOpened) return;
+            _liveExportStagingHandle?.Dispose();
+            _liveExportStagingHandle = null;
+            _liveExportStaging = "";
+            _liveExportOutput = "";
+            if (kind == "live-export-dir")
+            {
+                _liveExportStaging = Path.GetFullPath(command[command.IndexOf("--staging-dir") + 1]);
+                _liveExportOutput = Path.GetFullPath(command[command.IndexOf("--out") + 1]);
+            }
             _pendingLiveCommand = command;
             _pendingLiveDescription = description + "\n\nSource: " + _liveSourceDescription;
             Start(kind);
@@ -744,6 +863,188 @@ namespace PS3DriveMigratorWpf
             catch { }
         }
 
+        private const uint LiveDeleteReadAccess = 0x00010000 | 0x0001 | 0x0080;
+        private const uint LiveShareReadWrite = 0x0001 | 0x0002;
+        private const uint LiveShareAll = LiveShareReadWrite | 0x0004;
+        private const uint LiveBackupSemanticsOpenReparse = 0x02000000 | 0x00200000;
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(
+            string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+            uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(
+            Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle, int informationClass,
+            ref byte information, int bufferSize);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetFinalPathNameByHandle(
+            Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle, StringBuilder filePath,
+            uint filePathSize, uint flags);
+
+        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+        private struct LiveHandleInformation
+        {
+            internal uint FileAttributes;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME LastAccessTime;
+            internal System.Runtime.InteropServices.ComTypes.FILETIME LastWriteTime;
+            internal uint VolumeSerialNumber;
+            internal uint FileSizeHigh;
+            internal uint FileSizeLow;
+            internal uint NumberOfLinks;
+            internal uint FileIndexHigh;
+            internal uint FileIndexLow;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle, out LiveHandleInformation information);
+
+        private static LiveHandleInformation LiveInfo(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            if (!GetFileInformationByHandle(handle, out var information))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            return information;
+        }
+
+        private static bool LiveSameIdentity(
+            Microsoft.Win32.SafeHandles.SafeFileHandle left,
+            Microsoft.Win32.SafeHandles.SafeFileHandle right)
+        {
+            var a = LiveInfo(left);
+            var b = LiveInfo(right);
+            return a.VolumeSerialNumber == b.VolumeSerialNumber
+                && a.FileIndexHigh == b.FileIndexHigh && a.FileIndexLow == b.FileIndexLow;
+        }
+
+        private static string LiveFinalPath(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            var path = new StringBuilder(32768);
+            uint length = GetFinalPathNameByHandle(handle, path, (uint)path.Capacity, 0);
+            if (length == 0)
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            if (length >= path.Capacity)
+                throw new InvalidOperationException("The staging directory path is too long for handle-bound cleanup.");
+            return path.ToString();
+        }
+
+        private void TrackLiveExportStaging()
+        {
+            Directory.CreateDirectory(_liveExportStaging);
+            // The retained identity handle needs only read/list access. Requesting
+            // DELETE here would prevent the later no-share-delete cleanup handle.
+            var handle = CreateFile(_liveExportStaging, 0x0001 | 0x0080, LiveShareAll,
+                IntPtr.Zero, 3, LiveBackupSemanticsOpenReparse, IntPtr.Zero);
+            if (handle.IsInvalid)
+            {
+                int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new System.ComponentModel.Win32Exception(error);
+            }
+            // Retain the original root identity across backend cleanup/publication
+            // and any unrelated replacement installed at the same pathname.
+            _liveExportStagingHandle = handle;
+        }
+
+        private static Microsoft.Win32.SafeHandles.SafeFileHandle OpenLockedLiveExportRoot(
+            Microsoft.Win32.SafeHandles.SafeFileHandle tracked)
+        {
+            // The retained handle permits rename for atomic publication. Reopen its
+            // current final path without FILE_SHARE_DELETE and verify the file ID,
+            // so cleanup locks the original object rather than a path replacement.
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                string path = LiveFinalPath(tracked);
+                var candidate = CreateFile(path, LiveDeleteReadAccess, LiveShareReadWrite,
+                    IntPtr.Zero, 3, LiveBackupSemanticsOpenReparse, IntPtr.Zero);
+                if (candidate.IsInvalid)
+                {
+                    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    candidate.Dispose();
+                    if (error is 2 or 3) return null;
+                    throw new System.ComponentModel.Win32Exception(error);
+                }
+                if (LiveSameIdentity(candidate, tracked)) return candidate;
+                candidate.Dispose();
+            }
+            return null; // The original disappeared; leave any replacement untouched.
+        }
+
+        private static void DeleteLiveExportOnClose(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            byte deleteOnClose = 1;
+            const int fileDispositionInfo = 4;
+            if (!SetFileInformationByHandle(handle, fileDispositionInfo, ref deleteOnClose, 1))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+        }
+
+        private static void DeleteLiveExportContents(Microsoft.Win32.SafeHandles.SafeFileHandle root)
+        {
+            string directory = LiveFinalPath(root);
+            foreach (string path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                using var child = CreateFile(path, LiveDeleteReadAccess, LiveShareReadWrite,
+                    IntPtr.Zero, 3, LiveBackupSemanticsOpenReparse, IntPtr.Zero);
+                if (child.IsInvalid)
+                {
+                    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    if (error is 2 or 3) continue;
+                    throw new System.ComponentModel.Win32Exception(error);
+                }
+                var information = LiveInfo(child);
+                bool directoryChild = (information.FileAttributes & (uint)FileAttributes.Directory) != 0;
+                bool reparseChild = (information.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0;
+                if (directoryChild && !reparseChild) DeleteLiveExportContents(child);
+                // Handle-bound disposition deletes a child link itself, never its target.
+                DeleteLiveExportOnClose(child);
+            }
+        }
+
+        private void CleanupLiveExportStaging()
+        {
+            string staging = _liveExportStaging;
+            string outputPath = _liveExportOutput;
+            var tracked = _liveExportStagingHandle;
+            _liveExportStaging = "";
+            _liveExportOutput = "";
+            _liveExportStagingHandle = null;
+            if (tracked == null) return;
+            try
+            {
+                string name = Path.GetFileName(Path.GetFullPath(staging));
+                if (!name.StartsWith(".ps3-export-", StringComparison.Ordinal)
+                    || !name.EndsWith(".part", StringComparison.Ordinal))
+                    throw new InvalidOperationException("staging path failed its generated-name validation: " + staging);
+
+                using var root = OpenLockedLiveExportRoot(tracked);
+                if (root == null) return; // Original already removed; never adopt a replacement.
+                using var output = CreateFile(outputPath, 0x0080, LiveShareAll,
+                    IntPtr.Zero, 3, LiveBackupSemanticsOpenReparse, IntPtr.Zero);
+                if (output.IsInvalid)
+                {
+                    int error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    if (error is not (2 or 3)) throw new System.ComponentModel.Win32Exception(error);
+                }
+                else if (LiveSameIdentity(root, output))
+                    return; // Atomic publication renamed our root to the final output.
+                DeleteLiveExportContents(root);
+                DeleteLiveExportOnClose(root);
+            }
+            catch (Exception ex)
+            {
+                Dispatcher.Invoke(() => LogLine("WARNING: could not remove export staging directory: " + ex.Message));
+            }
+            finally
+            {
+                tracked.Dispose();
+            }
+        }
+
         // Development screenshot smoke test: real read-only list + bounded preview,
         // with no edit arming and no physical-disk writes.
         internal async Task<bool> RunLiveShotSmoke()
@@ -762,7 +1063,7 @@ namespace PS3DriveMigratorWpf
 
         private void LiveOperationFinished(string kind, bool ok)
         {
-            if (!kind.StartsWith("live-") || kind == "live-export") return;
+            if (!kind.StartsWith("live-") || kind is "live-export" or "live-export-dir") return;
             // Every edit attempt invalidates all cached directory state. A failed
             // automatic rollback leaves the source state especially uncertain.
             ResetLiveBrowser();

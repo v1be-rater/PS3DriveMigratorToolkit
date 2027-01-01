@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
+from ctypes import wintypes
 import hashlib
 import json
 import os
 import shutil
 import stat
 import sys
+import uuid
 from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -29,7 +32,12 @@ import ufs2
 import ufs2_edit
 
 MAX_PREVIEW = 64 * 1024
+MAX_IMAGE_PREVIEW = 16 * 1024 * 1024
+MAX_IMAGE_DIMENSION = 16_384
+MAX_IMAGE_PIXELS = 64 * 1024 * 1024
 EXPORT_CHUNK = 1024 * 1024
+EXPORT_MANIFEST = "export-manifest.json"
+MAX_HOST_COMPONENT = 120
 
 
 class BrowserError(Exception):
@@ -168,6 +176,202 @@ def _preview(fs, args) -> None:
            "data_b64": base64.b64encode(data).decode("ascii"), "text": text})
 
 
+def _inode_signature(inode: dict) -> str:
+    return hashlib.sha256(bytes(inode["raw"])).hexdigest()
+
+
+def _checked_inode(fs, ino: int, signature: str) -> dict:
+    inode = fs.get_inode(ino)
+    if _inode_signature(inode) != signature:
+        raise BrowserError(f"inode {ino} changed after the export/preview preflight")
+    return inode
+
+
+def _complete_image(data: bytes, kind: str) -> bool:
+    """Check container completeness in addition to the requested magic test."""
+    if kind == "png":
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return False
+        offset = 8
+        first = True
+        has_data = False
+        while offset < len(data):
+            if len(data) - offset < 12:
+                return False
+            length = int.from_bytes(data[offset:offset + 4], "big")
+            chunk_type = data[offset + 4:offset + 8]
+            end = offset + 12 + length
+            if end > len(data):
+                return False
+            if first and (chunk_type != b"IHDR" or length != 13):
+                return False
+            first = False
+            has_data = has_data or chunk_type == b"IDAT"
+            if chunk_type == b"IEND":
+                return length == 0 and end == len(data) and has_data
+            offset = end
+        return False
+    if kind == "jpeg":
+        return len(data) >= 4 and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+    if kind == "gif":
+        return len(data) >= 14 and data[:6] in (b"GIF87a", b"GIF89a") and data[-1] == 0x3B
+    if kind == "bmp":
+        if len(data) < 26 or not data.startswith(b"BM"):
+            return False
+        declared = int.from_bytes(data[2:6], "little")
+        pixel_offset = int.from_bytes(data[10:14], "little")
+        dib_size = int.from_bytes(data[14:18], "little")
+        return (dib_size >= 12 and pixel_offset <= len(data)
+                and (declared == 0 or declared == len(data)))
+    return False
+
+
+def _validate_image_dimensions(width: int, height: int) -> None:
+    if width <= 0 or height <= 0:
+        raise BrowserError("image has missing or invalid dimensions")
+    if width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+        raise BrowserError(f"image dimensions exceed {MAX_IMAGE_DIMENSION} pixels per axis")
+    if width * height > MAX_IMAGE_PIXELS:
+        raise BrowserError(f"decoded image exceeds {MAX_IMAGE_PIXELS} pixels")
+
+
+def _bounded_image_dimensions(data: bytes, kind: str) -> tuple[int, int]:
+    """Read only container headers and reject unbounded decode dimensions."""
+    width = height = 0
+    if kind == "png" and len(data) >= 24:
+        width = int.from_bytes(data[16:20], "big")
+        height = int.from_bytes(data[20:24], "big")
+    elif kind == "gif" and len(data) >= 10:
+        width = int.from_bytes(data[6:8], "little")
+        height = int.from_bytes(data[8:10], "little")
+    elif kind == "bmp" and len(data) >= 26:
+        dib_size = int.from_bytes(data[14:18], "little")
+        if dib_size == 12:
+            width = int.from_bytes(data[18:20], "little")
+            height = int.from_bytes(data[20:22], "little")
+        elif dib_size >= 40:
+            width = int.from_bytes(data[18:22], "little", signed=True)
+            raw_height = int.from_bytes(data[22:26], "little", signed=True)
+            height = abs(raw_height) if raw_height != -2_147_483_648 else 0
+    elif kind == "jpeg":
+        offset = 2
+        sof = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+               0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+        while offset < len(data):
+            if data[offset] != 0xFF:
+                raise BrowserError("JPEG has a malformed marker stream")
+            while offset < len(data) and data[offset] == 0xFF:
+                offset += 1
+            if offset >= len(data):
+                break
+            marker = data[offset]
+            offset += 1
+            if marker == 0xD9 or marker == 0xDA:
+                break
+            if marker == 0x01 or 0xD0 <= marker <= 0xD7:
+                continue
+            if offset + 2 > len(data):
+                raise BrowserError("JPEG has a truncated segment")
+            length = int.from_bytes(data[offset:offset + 2], "big")
+            end = offset + length
+            if length < 2 or end > len(data):
+                raise BrowserError("JPEG has a truncated segment")
+            if marker in sof:
+                if length < 7:
+                    raise BrowserError("JPEG has an invalid frame header")
+                height = int.from_bytes(data[offset + 3:offset + 5], "big")
+                width = int.from_bytes(data[offset + 5:offset + 7], "big")
+                break
+            offset = end
+    _validate_image_dimensions(width, height)
+    return width, height
+
+
+def _bounded_gif_frames(data: bytes) -> tuple[int, int]:
+    """Validate every GIF frame and return the first decoded frame's dimensions."""
+    def skip_subblocks(offset: int) -> int:
+        while True:
+            if offset >= len(data):
+                raise BrowserError("GIF has truncated data sub-blocks")
+            length = data[offset]
+            offset += 1
+            if length == 0:
+                return offset
+            if offset + length > len(data):
+                raise BrowserError("GIF has truncated data sub-blocks")
+            offset += length
+
+    if len(data) < 14:
+        raise BrowserError("GIF is truncated")
+    offset = 13  # header and logical-screen descriptor
+    if data[10] & 0x80:
+        offset += 3 * (1 << ((data[10] & 0x07) + 1))
+    frames = 0
+    decode_width = decode_height = 0
+    while offset < len(data):
+        marker = data[offset]
+        offset += 1
+        if marker == 0x3B:
+            if offset != len(data) or frames == 0:
+                raise BrowserError("GIF has an invalid trailer or contains no image frames")
+            return decode_width, decode_height
+        if marker == 0x21:  # extension label followed by data sub-blocks
+            if offset >= len(data):
+                raise BrowserError("GIF has a truncated extension")
+            offset = skip_subblocks(offset + 1)
+            continue
+        if marker != 0x2C:
+            raise BrowserError("GIF has an invalid block marker")
+        if offset + 9 > len(data):
+            raise BrowserError("GIF has a truncated image descriptor")
+        width = int.from_bytes(data[offset + 4:offset + 6], "little")
+        height = int.from_bytes(data[offset + 6:offset + 8], "little")
+        _validate_image_dimensions(width, height)
+        if frames == 0:
+            # BitmapImage renders the first frame; its real aspect ratio must
+            # select the single WPF decode axis. Later frames are still bounded.
+            decode_width, decode_height = width, height
+        packed = data[offset + 8]
+        offset += 9
+        if packed & 0x80:
+            offset += 3 * (1 << ((packed & 0x07) + 1))
+        if offset >= len(data):
+            raise BrowserError("GIF has truncated image data")
+        offset = skip_subblocks(offset + 1)  # LZW minimum code size, then image data
+        frames += 1
+    raise BrowserError("GIF has no complete trailer")
+
+
+def _preview_image(fs, args) -> None:
+    inode = _regular(fs, args.ino)
+    if inode["size"] > MAX_IMAGE_PREVIEW:
+        raise BrowserError(f"image preview is limited to {MAX_IMAGE_PREVIEW} bytes")
+    signature = _inode_signature(inode)
+    _checked_inode(fs, args.ino, signature)
+    data = fs.read_file_range(args.ino, 0, inode["size"])
+    _checked_inode(fs, args.ino, signature)
+    if len(data) != inode["size"]:
+        raise BrowserError(f"truncated image: read {len(data)} of {inode['size']} bytes")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        kind, mime = "png", "image/png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        kind, mime = "jpeg", "image/jpeg"
+    elif data.startswith(b"BM"):
+        kind, mime = "bmp", "image/bmp"
+    elif data[:6] in (b"GIF87a", b"GIF89a"):
+        kind, mime = "gif", "image/gif"
+    else:
+        raise BrowserError("image preview supports only PNG, JPEG, BMP and GIF data")
+    if not _complete_image(data, kind):
+        raise BrowserError("image is truncated or has an incomplete container")
+    width, height = _bounded_image_dimensions(data, kind)
+    if kind == "gif":
+        width, height = _bounded_gif_frames(data)
+    _emit({"ok": True, "ino": args.ino, "size": len(data), "mime_type": mime,
+           "width": width, "height": height,
+           "data_b64": base64.b64encode(data).decode("ascii")})
+
+
 def _export(fs, args) -> None:
     inode = _regular(fs, args.ino)
     out = Path(args.out).resolve()
@@ -210,6 +414,469 @@ def _export(fs, args) -> None:
         raise
     _emit({"ok": True, "exported": True, "ino": args.ino, "out": str(out),
            "size": written, "sha256": digest.hexdigest()})
+
+
+def _utf16_length(value: str) -> int:
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in value)
+
+
+def _truncate_utf16(value: str, limit: int) -> str:
+    used = 0
+    out = []
+    for ch in value:
+        width = 2 if ord(ch) > 0xFFFF else 1
+        if used + width > limit:
+            break
+        out.append(ch)
+        used += width
+    return "".join(out)
+
+
+def _host_name(raw: bytes) -> str:
+    """Return a readable, deterministic and Windows-safe source-name mapping."""
+    try:
+        name = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        name = raw.decode("utf-8", "replace")
+    original = name
+    invalid = set('<>:"/\\|?*')
+    name = "".join("_" if ord(ch) < 32 or ord(ch) == 127 or ch in invalid else ch
+                   for ch in name)
+    if name.endswith((" ", ".")):
+        name = name.rstrip(" .") + "_"
+    upper = name.upper()
+    device = upper.split(".", 1)[0]
+    if device in {"CON", "PRN", "AUX", "NUL"} or \
+            (len(device) == 4 and device[:3] in {"COM", "LPT"} and device[3] in "123456789¹²³"):
+        name = "_" + name
+    if not name:
+        name = "_"
+    changed = name != original or not raw.decode("utf-8", "replace").isprintable()
+    if changed or _utf16_length(name) > MAX_HOST_COMPONENT:
+        suffix = "~" + hashlib.sha256(raw).hexdigest()[:16]
+        name = _truncate_utf16(name, MAX_HOST_COMPONENT - len(suffix)) + suffix
+    return name
+
+
+def _source_path_b64(raw_parts) -> list:
+    return [base64.b64encode(raw).decode("ascii") for raw in raw_parts]
+
+
+def _manifest_path(host_parts) -> str:
+    return "/".join(host_parts)
+
+
+def _directory_export_plan(fs, dir_ino: int, out: Path, cancel_check=None) -> dict:
+    """Read and validate the entire source tree before creating host output."""
+    root_inode = fs.get_inode(dir_ino)
+    if _kind(root_inode) != "directory":
+        raise BrowserError(f"inode {dir_ino} is not a directory")
+    seen = set()
+    active = set()
+    total = 0
+    file_count = 0
+    directory_count = 0
+
+    def scan(ino: int, depth: int, host_parts: tuple, raw_parts: tuple) -> dict:
+        nonlocal total, file_count, directory_count
+        if cancel_check:
+            cancel_check()
+        if depth > 256:
+            raise BrowserError("directory nesting exceeds the 256-directory export limit")
+        if ino in active:
+            raise BrowserError(f"directory cycle detected at inode {ino}")
+        if ino in seen:
+            raise BrowserError(f"duplicate directory reference detected at inode {ino}")
+        inode = fs.get_inode(ino)
+        if _kind(inode) != "directory":
+            raise BrowserError(f"directory entry inode {ino} changed type")
+        signature = _inode_signature(inode)
+        _checked_inode(fs, ino, signature)
+        entries, ok, bad = fs.read_dir(ino)
+        _checked_inode(fs, ino, signature)
+        if not ok:
+            raise BrowserError(f"directory records are damaged: {bad}")
+        seen.add(ino)
+        active.add(ino)
+        directory_count += 1
+        node = {"ino": ino, "host_parts": host_parts, "raw_parts": raw_parts,
+                "files": [], "dirs": []}
+        raw_names = set()
+        host_names = {}
+        if depth == 0:
+            host_names[EXPORT_MANIFEST.casefold()] = EXPORT_MANIFEST.encode("ascii")
+        try:
+            for entry in sorted(entries, key=lambda item: item["name_raw"]):
+                if cancel_check:
+                    cancel_check()
+                raw = entry["name_raw"]
+                if raw == b".":
+                    if entry["ino"] != ino:
+                        raise BrowserError(f"directory inode {ino} has an invalid self entry")
+                    continue
+                if raw == b"..":
+                    continue
+                if not raw or raw in raw_names:
+                    raise BrowserError(f"directory inode {ino} has an empty or duplicate source name")
+                raw_names.add(raw)
+                child_ino = entry["ino"]
+                child = fs.get_inode(child_ino)
+                child_kind = _kind(child)
+                child_host = _host_name(raw)
+                collision_key = child_host.casefold()
+                if collision_key in host_names:
+                    raise BrowserError(
+                        f"Windows sibling-name collision in inode {ino}: {raw!r} and "
+                        f"{host_names[collision_key]!r} both map to {child_host!r}")
+                host_names[collision_key] = raw
+                child_parts = host_parts + (child_host,)
+                child_raw_parts = raw_parts + (raw,)
+                if len(str(out.joinpath(*child_parts))) > 32760:
+                    raise BrowserError("exported host path exceeds the Windows extended-path limit")
+                if child_kind == "directory":
+                    node["dirs"].append(scan(child_ino, depth + 1, child_parts, child_raw_parts))
+                elif child_kind == "file":
+                    if child["size"] < 0:
+                        raise BrowserError(f"negative file size at inode {child_ino}")
+                    node["files"].append({
+                        "ino": child_ino, "size": child["size"],
+                        "signature": _inode_signature(child), "host_parts": child_parts,
+                        "raw_parts": child_raw_parts,
+                    })
+                    total += child["size"]
+                    file_count += 1
+                else:
+                    raise BrowserError(
+                        f"directory export supports only directories and regular files; "
+                        f"inode {child_ino} is {child_kind}")
+        finally:
+            active.remove(ino)
+        return node
+
+    root = scan(dir_ino, 0, (), ())
+    return {"root": root, "total_bytes": total, "files": file_count,
+            "directories": directory_count}
+
+
+def _walk_directory_plan(node: dict):
+    yield node
+    for child in node["dirs"]:
+        yield from _walk_directory_plan(child)
+
+
+def _free_space_anchor(path: Path) -> Path:
+    anchor = path
+    while not anchor.exists() and anchor != anchor.parent:
+        anchor = anchor.parent
+    return anchor
+
+
+def _write_directory_file(fs, spec: dict, path: Path, progress, cancel_check=None) -> str:
+    inode = _checked_inode(fs, spec["ino"], spec["signature"])
+    if _kind(inode) != "file" or inode["size"] != spec["size"]:
+        raise BrowserError(f"file inode {spec['ino']} changed after export preflight")
+    digest = hashlib.sha256()
+    written = 0
+    if cancel_check:
+        cancel_check()
+    with open(path, "xb") as fh:
+        for _, frag in fs.block_pointers(inode):
+            if cancel_check:
+                cancel_check()
+            block = fs.read_frags(frag, fs.bsize) if frag else bytes(fs.bsize)
+            remaining = spec["size"] - written
+            block = block[:min(len(block), remaining)]
+            fh.write(block)
+            digest.update(block)
+            written += len(block)
+            progress(len(block))
+        fh.flush()
+        os.fsync(fh.fileno())
+    _checked_inode(fs, spec["ino"], spec["signature"])
+    if written != spec["size"]:
+        raise BrowserError(f"short export: {written} of {spec['size']} bytes for inode {spec['ino']}")
+    return digest.hexdigest()
+
+
+def _directory_manifest(plan: dict, hashes: dict) -> dict:
+    files = []
+    directories = []
+    for node in _walk_directory_plan(plan["root"]):
+        if node["host_parts"]:
+            directories.append({"ino": node["ino"], "path": _manifest_path(node["host_parts"]),
+                                "source_path_b64": _source_path_b64(node["raw_parts"])})
+        for spec in node["files"]:
+            files.append({"ino": spec["ino"], "path": _manifest_path(spec["host_parts"]),
+                          "source_path_b64": _source_path_b64(spec["raw_parts"]),
+                          "size": spec["size"], "sha256": hashes[spec["host_parts"]]})
+    return {"format": "ps3-ufs-directory-export", "version": 1,
+            "root_ino": plan["root"]["ino"], "total_logical_bytes": plan["total_bytes"],
+            "files": files, "directories": directories}
+
+
+class _WindowsFileInformation(ctypes.Structure):
+    _fields_ = [("attributes", wintypes.DWORD),
+                ("creation_time", wintypes.FILETIME),
+                ("access_time", wintypes.FILETIME),
+                ("write_time", wintypes.FILETIME),
+                ("volume_serial", wintypes.DWORD),
+                ("size_high", wintypes.DWORD),
+                ("size_low", wintypes.DWORD),
+                ("links", wintypes.DWORD),
+                ("index_high", wintypes.DWORD),
+                ("index_low", wintypes.DWORD)]
+
+
+class _WindowsUnicodeString(ctypes.Structure):
+    _fields_ = [("length", wintypes.USHORT), ("maximum_length", wintypes.USHORT),
+                ("buffer", wintypes.LPWSTR)]
+
+
+class _WindowsObjectAttributes(ctypes.Structure):
+    _fields_ = [("length", wintypes.ULONG), ("root", wintypes.HANDLE),
+                ("name", ctypes.POINTER(_WindowsUnicodeString)),
+                ("attributes", wintypes.ULONG), ("security", ctypes.c_void_p),
+                ("security_quality", ctypes.c_void_p)]
+
+
+class _WindowsIoStatusBlock(ctypes.Structure):
+    _fields_ = [("status", wintypes.LONG), ("information", ctypes.c_size_t)]
+
+
+def _windows_file_information(kernel32, handle) -> _WindowsFileInformation:
+    information = _WindowsFileInformation()
+    if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(information)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return information
+
+
+def _windows_directory_identity(kernel32, handle) -> tuple[int, int]:
+    information = _windows_file_information(kernel32, handle)
+    index = (information.index_high << 32) | information.index_low
+    return information.volume_serial, index
+
+
+def _windows_final_path(kernel32, handle) -> str:
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = kernel32.GetFinalPathNameByHandleW(handle, buffer, len(buffer), 0)
+    if length == 0 or length >= len(buffer):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return buffer.value
+
+
+def _windows_delete_on_close(kernel32, handle) -> None:
+    disposition = ctypes.c_byte(1)
+    if not kernel32.SetFileInformationByHandle(handle, 4, ctypes.byref(disposition), 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_delete_contents(kernel32, handle) -> None:
+    """Delete descendants through locked handles; never follow child links."""
+    for entry in os.scandir(_windows_final_path(kernel32, handle)):
+        child = kernel32.CreateFileW(entry.path, 0x00010000 | 0x0001 | 0x0080,
+                                     0x0001 | 0x0002, None, 3,
+                                     0x02000000 | 0x00200000, None)
+        invalid = ctypes.c_void_p(-1).value
+        if not child or child == invalid:
+            error = ctypes.get_last_error()
+            if error in (2, 3):
+                continue
+            raise ctypes.WinError(error)
+        try:
+            information = _windows_file_information(kernel32, child)
+            is_directory = bool(information.attributes & 0x00000010)
+            is_reparse = bool(information.attributes & 0x00000400)
+            if is_directory and not is_reparse:
+                _windows_delete_contents(kernel32, child)
+            # Handle-bound disposition deletes a link itself, not its target.
+            _windows_delete_on_close(kernel32, child)
+        finally:
+            kernel32.CloseHandle(child)
+
+
+def _create_owned_staging(staging: Path) -> tuple[int, int]:
+    """Create staging and obtain its identity from the same atomic NT handle."""
+    if os.name != "nt":
+        try:
+            staging.mkdir()
+        except FileExistsError:
+            raise BrowserError("export staging path appeared during creation")
+        st = os.stat(staging)
+        return st.st_dev, st.st_ino
+
+    ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    ntdll.NtCreateFile.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
+                                   ctypes.POINTER(_WindowsObjectAttributes),
+                                   ctypes.POINTER(_WindowsIoStatusBlock), wintypes.LPVOID,
+                                   wintypes.ULONG, wintypes.ULONG, wintypes.ULONG,
+                                   wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG]
+    ntdll.NtCreateFile.restype = wintypes.LONG
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+
+    nt_path = "\\??\\" + os.path.abspath(str(staging))
+    path_buffer = ctypes.create_unicode_buffer(nt_path)
+    name = _WindowsUnicodeString(len(nt_path) * 2, (len(nt_path) + 1) * 2,
+                                 ctypes.cast(path_buffer, wintypes.LPWSTR))
+    attributes = _WindowsObjectAttributes()
+    attributes.length = ctypes.sizeof(attributes)
+    attributes.name = ctypes.pointer(name)
+    attributes.attributes = 0x00000040  # OBJ_CASE_INSENSITIVE
+    io_status = _WindowsIoStatusBlock()
+    handle = wintypes.HANDLE()
+    status = ntdll.NtCreateFile(
+        ctypes.byref(handle), 0x00010000 | 0x0001 | 0x0080,
+        ctypes.byref(attributes), ctypes.byref(io_status), None,
+        0x00000010, 0x0007, 2, 0x00000001 | 0x00200000, None, 0)
+    if status < 0:
+        if status == -1073741771:  # STATUS_OBJECT_NAME_COLLISION
+            raise BrowserError("export staging path appeared during creation")
+        raise OSError(status, "could not create export staging directory", str(staging))
+    try:
+        # FILE_CREATE|FILE_DIRECTORY_FILE and this handle refer to one object;
+        # no pathname stat can record a post-creation replacement's identity.
+        return _windows_directory_identity(kernel32, handle)
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _cleanup_owned_staging(staging: Path, identity: tuple[int, int] | None) -> None:
+    """Remove only the directory identity created by this export, never a replacement."""
+    if identity is None or os.name != "nt":
+        # Without an owned NT directory handle there is no portable locked,
+        # identity-checked recursive delete. Leave residue for manual review.
+        return
+    # Lock the root without FILE_SHARE_DELETE before checking its identity.
+    # Every descendant is likewise opened and classified through its own locked
+    # handle, so a child junction can never redirect recursive target deletion.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                     wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.GetFileInformationByHandle.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR,
+                                                   wintypes.DWORD, wintypes.DWORD]
+    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    kernel32.SetFileInformationByHandle.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                    ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    handle = kernel32.CreateFileW(str(staging), 0x00010000 | 0x0001 | 0x0080,
+                                  0x0001 | 0x0002, None, 3,
+                                  0x02000000 | 0x00200000, None)
+    invalid = ctypes.c_void_p(-1).value
+    if not handle or handle == invalid:
+        return
+    try:
+        if _windows_directory_identity(kernel32, handle) != identity:
+            return
+        _windows_delete_contents(kernel32, handle)
+        _windows_delete_on_close(kernel32, handle)
+    except OSError:
+        return
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _export_dir(fs, args) -> None:
+    out = Path(args.out).resolve()
+    cancel_file = getattr(args, "cancel_file", None)
+    def cancel_check():
+        if cancel_file and os.path.lexists(cancel_file):
+            raise BrowserError("recursive export cancelled by marker")
+    cancel_check()
+    if os.path.lexists(str(out)):
+        raise BrowserError("export output already exists; choose a new directory (no-clobber is enforced)")
+    plan = _directory_export_plan(fs, args.dir_ino, out, cancel_check=cancel_check)
+    anchor = _free_space_anchor(out.parent)
+    if not anchor.is_dir():
+        raise BrowserError("export output parent is not a directory")
+    if shutil.disk_usage(anchor).free < plan["total_bytes"]:
+        raise BrowserError(
+            f"not enough free space for recursive export: {plan['total_bytes']} logical bytes required")
+    if os.path.lexists(str(out)):
+        raise BrowserError("export output appeared during preflight; no-clobber is enforced")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    requested_staging = getattr(args, "staging_dir", None)
+    if requested_staging:
+        # WPF pre-registers this unique sibling before starting the process, so
+        # its finally-cleanup covers even forced termination before any output.
+        staging = Path(requested_staging).resolve()
+        if (staging.parent != out.parent or not staging.name.startswith(".ps3-export-")
+                or not staging.name.endswith(".part")):
+            raise BrowserError("staging directory must be a uniquely named direct sibling of the output")
+    else:
+        while True:
+            staging = out.parent / f".ps3-export-{uuid.uuid4().hex}.part"
+            if not os.path.lexists(str(staging)):
+                break
+    done = 0
+    next_report = 0
+    published = False
+    owns_staging = False
+    staging_identity = None
+
+    def progress(advance: int) -> None:
+        nonlocal done, next_report
+        done += advance
+        if done >= next_report and done != plan["total_bytes"]:
+            print(f"PROGRESS {done / max(1, plan['total_bytes']):.6f} {done} "
+                  f"{plan['total_bytes']}", flush=True)
+            next_report = done + EXPORT_CHUNK * 8
+
+    try:
+        if requested_staging:
+            # The front-end created and owns this exact empty directory before
+            # process launch. Never create or adopt a non-empty replacement.
+            if not staging.is_dir() or any(staging.iterdir()):
+                raise BrowserError("pre-registered staging directory is missing or not empty")
+            owns_staging = True
+        else:
+            staging_identity = _create_owned_staging(staging)
+            owns_staging = True
+        print(f"STAGING {staging}", flush=True)
+        for node in _walk_directory_plan(plan["root"]):
+            cancel_check()
+            if node["host_parts"]:
+                staging.joinpath(*node["host_parts"]).mkdir()
+        hashes = {}
+        for node in _walk_directory_plan(plan["root"]):
+            for spec in node["files"]:
+                cancel_check()
+                target = staging.joinpath(*spec["host_parts"])
+                hashes[spec["host_parts"]] = _write_directory_file(
+                    fs, spec, target, progress, cancel_check=cancel_check)
+        cancel_check()
+        print(f"PROGRESS 1.000000 {done} {plan['total_bytes']}", flush=True)
+        manifest = staging / EXPORT_MANIFEST
+        with open(manifest, "x", encoding="utf-8", newline="\n") as fh:
+            json.dump(_directory_manifest(plan, hashes), fh, ensure_ascii=True,
+                      sort_keys=True, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        cancel_check()
+        if os.path.lexists(str(out)):
+            raise BrowserError("export output appeared before publication; no-clobber is enforced")
+        # On Windows, rename of a directory never replaces an existing destination.
+        # The sibling staging directory guarantees a same-volume atomic publication.
+        os.rename(staging, out)
+        published = True
+    except BaseException:
+        # WPF owns pre-registered staging cleanup through its retained identity
+        # handle. Direct CLI staging is removed only if its root ID still matches.
+        if not published and owns_staging and not requested_staging:
+            _cleanup_owned_staging(staging, staging_identity)
+        raise
+    _emit({"ok": True, "exported": True, "dir_ino": args.dir_ino, "out": str(out),
+           "size": plan["total_bytes"], "files": plan["files"],
+           "directories": plan["directories"], "manifest": EXPORT_MANIFEST})
 
 
 def _source_identity(args, fs) -> dict:
@@ -503,9 +1170,16 @@ def build_parser():
     p.add_argument("--ino", type=int, required=True)
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--length", type=int, default=MAX_PREVIEW)
+    p = sub.add_parser("preview-image"); _add_source(p)
+    p.add_argument("--ino", type=int, required=True)
     p = sub.add_parser("export"); _add_source(p)
     p.add_argument("--ino", type=int, required=True)
     p.add_argument("--out", required=True)
+    p = sub.add_parser("export-dir"); _add_source(p)
+    p.add_argument("--dir-ino", type=int, required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--cancel-file", help="optional cancellation marker; staging is removed on cancellation")
+    p.add_argument("--staging-dir", help="optional pre-registered unique sibling staging directory")
     for name in ("rename", "overwrite", "upload", "upload-batch", "upload-folder", "delete", "rollback"):
         p = sub.add_parser(name); _add_source(p); _add_edit_confirmation(p)
         if name == "rename":
@@ -552,8 +1226,12 @@ def main() -> int:
             _list(fs, args)
         elif args.command == "preview":
             _preview(fs, args)
+        elif args.command == "preview-image":
+            _preview_image(fs, args)
         elif args.command == "export":
             _export(fs, args)
+        elif args.command == "export-dir":
+            _export_dir(fs, args)
         else:
             _edit(fs, args)
         return 0

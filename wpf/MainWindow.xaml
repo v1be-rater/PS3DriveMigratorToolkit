@@ -138,10 +138,16 @@
                                 <Button Grid.Row="1" Grid.Column="1" Content="Browse..." Style="{StaticResource SmallButton}" Click="BrowseBase_Click"/>
                             </Grid>
                             <StackPanel Margin="0,8,0,0">
-                                <CheckBox x:Name="VerifyCheck" Content="Verify after copy" IsChecked="True" Margin="0,0,0,5" FontSize="14.0"/>
+                                <CheckBox x:Name="VerifyCheck" Content="Verify after copy" IsChecked="True" Margin="0,0,0,5" FontSize="14.0"
+                                          Checked="VerifyCheck_Changed" Unchecked="VerifyCheck_Changed"/>
                                 <CheckBox x:Name="AuditCheck" Content="Pre-boot filesystem audit" IsChecked="True" Margin="0,0,0,5" FontSize="14.0"/>
                                 <CheckBox x:Name="ForceCheck" Content="Overwrite target (--force)" IsChecked="True" FontSize="14.0"/>
                             </StackPanel>
+                            <Border x:Name="VerifyWarnBorder" Background="{StaticResource WarnBg}" BorderBrush="{StaticResource WarnBorder}"
+                                    BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,5,0,0" Visibility="Collapsed">
+                                <TextBlock Text="⚠ Final verification is OFF. A copy that finishes without verification is NOT a verified migration. Keep the source and destination offline until you run full verification or roll back."
+                                           TextWrapping="Wrap" Foreground="{StaticResource WarnFg}" FontSize="13.0"/>
+                            </Border>
                         </StackPanel>
                     </Border>
 
@@ -336,8 +342,13 @@
                                         </ScrollViewer>
                                     </TabItem>
                                     <TabItem x:Name="LivePreviewTab" Header="Preview">
-                                        <TextBox x:Name="LivePreviewBox" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" FontSize="12"
-                                                 TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#FFFFFF" BorderBrush="{StaticResource CardBorder}"/>
+                                        <Grid Background="#FFFFFF">
+                                            <TextBox x:Name="LivePreviewBox" IsReadOnly="True" FontFamily="Cascadia Mono, Consolas" FontSize="12"
+                                                     TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Background="#FFFFFF" BorderBrush="{StaticResource CardBorder}"/>
+                                            <ScrollViewer x:Name="LiveImageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Visibility="Collapsed">
+                                                <Image x:Name="LivePreviewImage" Stretch="Uniform" StretchDirection="DownOnly" Margin="8"/>
+                                            </ScrollViewer>
+                                        </Grid>
                                     </TabItem>
                                 </TabControl>
                                 <TextBlock Grid.Row="3" x:Name="LiveStatus" Text="Read-only idle" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="{StaticResource TextMuted}"/>
@@ -372,8 +383,12 @@
                             </Grid>
                             <WrapPanel Margin="0,8,0,0">
                                 <Button x:Name="BtnJStatus" Content="Check status" Style="{StaticResource BaseButton}" Click="JStatus_Click"/>
+                                <Button x:Name="BtnJResume" Content="Resume verification..." Style="{StaticResource BaseButton}" Click="JResume_Click"
+                                        ToolTip="Restart full destination verification from a durable paused checkpoint. No payload is recopied; the destination must remain offline."/>
                                 <Button x:Name="BtnJRecover" Content="Recover journal" Style="{StaticResource DangerButton}" Click="JRecover_Click"/>
                             </WrapPanel>
+                            <TextBlock Text="Paused verification is incomplete. Resume it with fresh logs or explicitly recover the destination; never edit state.json."
+                                       TextWrapping="Wrap" Foreground="{StaticResource TextMuted}" Margin="0,6,0,0"/>
                         </StackPanel>
                     </Border>
 

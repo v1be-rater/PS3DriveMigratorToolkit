@@ -19,7 +19,21 @@ Include: affected version/commit, steps to reproduce, and the impact you observe
   The GUI/CLI block Windows system/boot disks and mounted volumes, require
   Administrator rights, and ask for explicit confirmation — never bypass those
   checks unless you have personally verified the target disk (exact model,
-  serial, and capacity). Live Browser list/preview/export remain read-only.
+  serial, and capacity). Live Browser list/preview/export remain read-only. Recursive export
+  preflights the whole tree and publishes only a complete no-clobber directory with a SHA-256
+  manifest. Cancellation uses a fresh marker; WPF pre-creates the unique empty staging directory,
+  Windows CLI staging is created atomically with an owned NT handle, and failure cleanup deletes
+  only the recorded root identity through handle-bound descendant traversal; child links are never
+  followed. Non-Windows failures leave staging for manual review. WPF retains
+  the original root identity for handle-bound descendant cleanup after forced process cancellation.
+  Reparse-point children are deleted as links, replacement paths are not adopted, and published
+  output is preserved.
+  Rendered image previews
+  accept only bounded, validated PNG/JPEG/BMP/GIF input, including bounded dimensions for every
+  animated GIF frame, and preserve aspect ratio without upscaling.
+- Migration verification exit 131 is a durable pause, not success or ordinary cancellation. Keep
+  the destination offline and unchanged, preserve the journal without editing `state.json`, and
+  either resume full verification with fresh event-log/cancel-marker paths or explicitly recover.
 - Live Browser edit journals are source- and geometry-bound security-sensitive
   recovery artifacts. Their sector backups are hashed and fsynced before writes;
   batch/folder-upload and recursive-delete backups need approximately the total affected content size plus metadata overhead, but a journal

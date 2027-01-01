@@ -153,6 +153,9 @@ namespace PS3DriveMigratorWpf
             ["verify-source"] = "Scanning source",
             ["verify-source-hash"] = "Hashing source files (verify)",
             ["verify-source-maps"] = "Auditing source allocation (verify)",
+            ["resume-source-metadata"] = "Validating saved source metadata and hashes",
+            ["resume-verification"] = "Resuming saved verification",
+            ["verification-paused"] = "Verification paused — incomplete",
             ["source-recovery-qualified"] = "Qualifying source recovery view",
             ["source-recovery-view"] = "Building source recovery view",
             ["complete"] = "Complete",
@@ -176,6 +179,14 @@ namespace PS3DriveMigratorWpf
             ("verify-source", 5), ("verify-source-hash", 330), ("verify-source-maps", 5),
             ("verify-destination", 35), ("verify-destination-hash", 550), ("verify-destination-maps", 50),
             ("verify-outside", 15), ("verify-old-data", 2),
+        };
+
+        public static readonly (string Phase, double Weight)[] ResumeVerifyFlow =
+        {
+            ("verify-source", 5), ("verify-source-maps", 5),
+            ("verify-destination", 35), ("verify-destination-hash", 550),
+            ("verify-destination-maps", 50), ("verify-outside", 15), ("verify-old-data", 2),
+            ("Commit verified direct destination", 4), ("Direct commit durable", 1),
         };
 
         public static readonly (string Phase, double Weight)[] PlanFlow =
@@ -256,6 +267,7 @@ namespace PS3DriveMigratorWpf
         {
             get
             {
+                if (_exitCode == 131 && _finished) return "Verification paused — incomplete";
                 if (_failed) return "Failed";
                 if (_exitCode == 0 && _finished) return "Complete";
                 if (_phase == null) return "Waiting for the engine...";
@@ -338,11 +350,18 @@ namespace PS3DriveMigratorWpf
             {
                 _cancelReq = true;
             }
-            else if (type == "result")
+            else if (type == "result" || type == "paused")
             {
                 _exitCode = d.TryGetProperty("exitCode", out var ec) && ec.ValueKind == JsonValueKind.Number ? ec.GetInt32() : (int?)null;
                 _finished = true;
                 if (_exitCode == 0) { _phase = "complete"; _phaseFraction = 1.0; _overall = 1.0; }
+                else if (type == "paused" && _exitCode == 131)
+                {
+                    // A durable verification pause is incomplete work, not success,
+                    // an ordinary cancellation, or an engine failure.
+                    _failed = false;
+                    _phaseFraction = null;
+                }
                 else _failed = true;
                 Recompute();
             }
@@ -410,6 +429,7 @@ namespace PS3DriveMigratorWpf
         private readonly ProgressTracker _plan = new(Prog.PlanFlow);
         private readonly ProgressTracker _run = new(Prog.RunFlow);
         private readonly ProgressTracker _verify = new(Prog.VerifyFlow);
+        private readonly ProgressTracker _resume = new(Prog.ResumeVerifyFlow);
         private readonly bool _expectVerify;
         private string _current = "direct-plan";
 
@@ -419,9 +439,24 @@ namespace PS3DriveMigratorWpf
         {
             string cmd = null;
             if (ev.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String) cmd = c.GetString();
-            if (cmd == null) return;
+            if (cmd == null && ev.TryGetProperty("type", out var terminalType) && terminalType.ValueKind == JsonValueKind.String)
+            {
+                string terminalKind = terminalType.GetString();
+                bool result131 = terminalKind == "result"
+                    && ev.TryGetProperty("data", out var terminalData)
+                    && terminalData.ValueKind == JsonValueKind.Object
+                    && terminalData.TryGetProperty("exitCode", out var terminalExit)
+                    && terminalExit.ValueKind == JsonValueKind.Number
+                    && terminalExit.GetInt32() == 131;
+                // Native resume terminal events can omit command entirely.
+                if (terminalKind == "paused" || result131) cmd = "direct-resume-verification";
+            }
+            cmd = cmd ?? _current;
             _current = cmd;
-            ProgressTracker t = cmd == "direct-plan" ? _plan : cmd == "direct-run" ? _run : cmd == "direct-verify" ? _verify : null;
+            ProgressTracker t = cmd == "direct-plan" ? _plan
+                : cmd == "direct-run" ? _run
+                : cmd == "direct-verify" ? _verify
+                : cmd == "direct-resume-verification" ? _resume : null;
             t?.OnEvent(ev);
         }
 
@@ -429,6 +464,7 @@ namespace PS3DriveMigratorWpf
         {
             get
             {
+                if (_current == "direct-resume-verification") return _resume.Snapshot().Fraction;
                 double planW = 12, runW = 720, verW = _expectVerify ? 260 : 0;
                 double tot = planW + runW + verW;
                 double f = (planW * _plan.Snapshot().Fraction + runW * _run.Snapshot().Fraction) / tot;
@@ -439,12 +475,17 @@ namespace PS3DriveMigratorWpf
 
         public ProgressSnapshot Snapshot()
         {
-            ProgressTracker t = _current == "direct-plan" ? _plan : _current == "direct-verify" ? _verify : _run;
+            ProgressTracker t = _current == "direct-plan" ? _plan
+                : _current == "direct-verify" ? _verify
+                : _current == "direct-resume-verification" ? _resume : _run;
             var s = t.Snapshot();
             s.Fraction = Fraction;
-            string cmdLabel = _current == "direct-plan" ? "Plan" : _current == "direct-verify" ? "Verify" : "Migrate";
+            string cmdLabel = _current == "direct-plan" ? "Plan"
+                : _current == "direct-verify" ? "Verify"
+                : _current == "direct-resume-verification" ? "Resume verification" : "Migrate";
             if (!string.IsNullOrEmpty(s.Label)) s.Label = $"{cmdLabel}: {s.Label}";
-            s.CancellationRequested = _plan.Snapshot().CancellationRequested || _run.Snapshot().CancellationRequested || _verify.Snapshot().CancellationRequested;
+            s.CancellationRequested = _plan.Snapshot().CancellationRequested || _run.Snapshot().CancellationRequested
+                || _verify.Snapshot().CancellationRequested || _resume.Snapshot().CancellationRequested;
             return s;
         }
     }

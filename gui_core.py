@@ -527,6 +527,20 @@ def decrypt_image_cmd(py, tool, image, out, key, crypto: str = "auto", force: bo
     return cmd
 
 
+def resume_verification_cmd(py, tool, journal, cli=None, event_log=None,
+                            cancel_file=None, echo_events: bool = False) -> list:
+    cmd = [str(py), "-u", str(tool), "resume-verification", "--journal", str(journal)]
+    if cli:
+        cmd += ["--cli", str(cli)]
+    if event_log:
+        cmd += ["--event-log", str(event_log)]
+    if cancel_file:
+        cmd += ["--cancel-file", str(cancel_file)]
+    if echo_events:
+        cmd.append("--echo-events")
+    return cmd
+
+
 def recover_cmd(py, tool, journal) -> list:
     return [str(py), "-u", str(tool), "recover", "--journal", str(journal)]
 
@@ -600,6 +614,9 @@ PHASE_LABELS = {
     "verify-source-maps": "Auditing source allocation (verify)",
     "source-recovery-qualified": "Qualifying source recovery view",
     "source-recovery-view": "Building source recovery view",
+    "resume-verification": "Resuming saved verification",
+    "verification-paused": "Verification paused — resume or recovery required",
+    "paused": "Verification paused — resume or recovery required",
     "complete": "Complete",
 }
 
@@ -648,6 +665,20 @@ VERIFY_FLOW = [
     ("verify-old-data", 2),
 ]
 
+# Resume reuses pinned source hashes, then performs full destination verification
+# and the journal-backed clean-marker commit. Source payload hashing is absent.
+RESUME_VERIFY_FLOW = [
+    ("verify-source", 5),
+    ("verify-source-maps", 5),
+    ("verify-destination", 35),
+    ("verify-destination-hash", 550),
+    ("verify-destination-maps", 50),
+    ("verify-outside", 15),
+    ("verify-old-data", 2),
+    ("Commit verified direct destination", 4),
+    ("Direct commit durable", 1),
+]
+
 PLAN_FLOW = [
     ("source", 30),
     ("source-maps", 5),
@@ -667,7 +698,8 @@ def overall_estimate_at(cmd: str, phase: str, phase_fraction, nodes_completed=No
                         nodes_total=None, finished_ok: bool = False) -> float:
     """Estimated overall fraction of one engine command given a phase and its local fraction.
     Pure helper shared by the live tracker and the session history reader."""
-    flow = {"direct-plan": PLAN_FLOW, "direct-run": RUN_FLOW, "direct-verify": VERIFY_FLOW}.get(cmd)
+    flow = {"direct-plan": PLAN_FLOW, "direct-run": RUN_FLOW, "direct-verify": VERIFY_FLOW,
+            "direct-resume-verification": RESUME_VERIFY_FLOW}.get(cmd)
     if not flow:
         return None
     if finished_ok:
@@ -723,6 +755,7 @@ class ProgressTracker:
         self.since_progress = None
         self.cancellation_requested = False
         self.cancelled = False
+        self.paused = False
         self.finished = False
         self.exit_code = None
         self.failed = False
@@ -765,6 +798,8 @@ class ProgressTracker:
 
     @property
     def label(self) -> str:
+        if self.paused:
+            return PHASE_LABELS["verification-paused"]
         if self.failed:
             return "Failed"
         if self.exit_code == 0 and self.finished:
@@ -804,6 +839,7 @@ class ProgressTracker:
             "error": self.error_text,
             "cancellation_requested": self.cancellation_requested,
             "cancelled": self.cancelled,
+            "paused": self.paused,
         }
 
     # -- public --------------------------------------------------------------
@@ -848,20 +884,33 @@ class ProgressTracker:
         elif typ == "cancel-requested":
             self.cancelled = True
             self.cancellation_requested = True
+        elif typ == "paused":
+            self.exit_code = d.get("exitCode") or 131
+            self.result = d.get("result")
+            self.finished = True
+            self.failed = False
+            self.paused = True
+            self.cancelled = False
+            self._recompute()
         elif typ == "result":
             self.exit_code = d.get("exitCode")
             self.result = d.get("result")
             self.finished = True
+            self.paused = self.exit_code == 131
             if self.exit_code == 0:
                 self.phase = "complete"
                 self.phase_fraction = 1.0
                 self.overall = 1.0
+            elif self.paused:
+                self.failed = False
+                self.cancelled = False
             else:
                 self.failed = True
             self._recompute()
         elif typ == "error":
             self.failed = True
             self.finished = True
+            self.paused = False
             err = d.get("error") or d
             if isinstance(err, dict):
                 self.error_text = str(err.get("message") or err.get("type") or "")[:400]
@@ -885,11 +934,19 @@ class MigrateStepTracker:
             "direct-plan": ProgressTracker(PLAN_FLOW),
             "direct-run": ProgressTracker(RUN_FLOW),
             "direct-verify": ProgressTracker(VERIFY_FLOW),
+            "direct-resume-verification": ProgressTracker(RESUME_VERIFY_FLOW),
         }
+        self.weights["direct-resume-verification"] = 0.0
         self.current = "direct-plan"
 
     def on_event(self, ev: dict):
-        cmd = ev.get("command") or (ev.get("data") or {}).get("command")
+        data = ev.get("data") or {}
+        cmd = ev.get("command") or data.get("command")
+        if not cmd and (ev.get("type") == "paused"
+                        or (ev.get("type") == "result" and data.get("exitCode") == 131)):
+            # Native resume terminal events can omit command entirely.
+            cmd = "direct-resume-verification"
+        cmd = cmd or self.current
         if cmd not in self.trackers:
             return
         self.current = cmd
@@ -902,8 +959,12 @@ class MigrateStepTracker:
     def snapshot(self) -> dict:
         t = self.trackers.get(self.current) or self.trackers["direct-run"]
         s = t.snapshot()
-        cmd_label = {"direct-plan": "Plan", "direct-run": "Migrate", "direct-verify": "Verify"}.get(self.current, "")
-        s["fraction"] = max(0.0, min(1.0, sum(self.weights[k] * self.trackers[k].overall for k in self.weights)))
+        cmd_label = {"direct-plan": "Plan", "direct-run": "Migrate", "direct-verify": "Verify",
+                     "direct-resume-verification": "Resume verification"}.get(self.current, "")
+        s["fraction"] = (max(0.0, min(1.0, t.overall)) if self.current == "direct-resume-verification"
+                         else max(0.0, min(1.0, sum(
+                             self.weights[k] * self.trackers[k].overall
+                             for k in ("direct-plan", "direct-run", "direct-verify") if k in self.weights))))
         s["command"] = self.current
         s["command_label"] = cmd_label
         if cmd_label and s.get("label"):
@@ -1004,7 +1065,7 @@ class TransferTextProgress:
                 "total": None, "unit": None, "rate": None, "eta": None,
                 "nodes_completed": None, "nodes_total": None, "since_progress": None,
                 "failed": False, "finished": False, "exit_code": None, "error": "",
-                "cancellation_requested": False, "cancelled": False}
+                "cancellation_requested": False, "cancelled": False, "paused": False}
 
 
 class PrepareTextProgress:
@@ -1107,7 +1168,7 @@ def _simple_snapshot(overall: float, label: str, detail: str = "") -> dict:
             "total": None, "unit": None, "rate": None, "eta": None,
             "nodes_completed": None, "nodes_total": None, "since_progress": None,
             "failed": False, "finished": False, "exit_code": None, "error": "",
-            "cancellation_requested": False, "cancelled": False}
+            "cancellation_requested": False, "cancelled": False, "paused": False}
 
 
 def _flow_weights(flow) -> dict:
@@ -1119,7 +1180,8 @@ def overall_estimate_at(cmd: str, phase: str, phase_fraction, nodes_completed=No
                         nodes_total=None, finished_ok: bool = False) -> float:
     """Estimated overall fraction of one engine command given a phase and its local fraction.
     Pure helper shared by the live tracker and the session history reader."""
-    flow = {"direct-plan": PLAN_FLOW, "direct-run": RUN_FLOW, "direct-verify": VERIFY_FLOW}.get(cmd)
+    flow = {"direct-plan": PLAN_FLOW, "direct-run": RUN_FLOW, "direct-verify": VERIFY_FLOW,
+            "direct-resume-verification": RESUME_VERIFY_FLOW}.get(cmd)
     if not flow:
         return 0.0
     if finished_ok:
@@ -1148,10 +1210,30 @@ def overall_estimate_at(cmd: str, phase: str, phase_fraction, nodes_completed=No
 
 def session_progress_from_ndjson(paths: dict) -> dict:
     """Best-effort progress estimate for an existing session from its NDJSON logs.
-    paths: {'copy': Path|None, 'verify': Path|None}. Returns {'fraction', 'label', 'detail'}."""
+    paths: {'copy': Path|None, 'verify': Path|None, 'resume': Path|None}.
+    Returns {'fraction', 'label', 'detail'}."""
     out = {"fraction": 0.0, "label": "Waiting for the engine...", "detail": ""}
     copy_p = paths.get("copy")
     verify_p = paths.get("verify")
+    resume_p = paths.get("resume")
+    if resume_p and Path(resume_p).is_file():
+        rt = ProgressTracker(RESUME_VERIFY_FLOW)
+        try:
+            with open(resume_p, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        try:
+                            rt.on_event(json.loads(line))
+                        except Exception:
+                            pass
+        except OSError:
+            pass
+        rs = rt.snapshot()
+        out["fraction"] = rs["fraction"]
+        out["label"] = "Resume verification: " + rs["label"]
+        out["detail"] = describe_progress(rs)
+        return out
     if verify_p and Path(verify_p).is_file():
         # `migrate --verify` runs direct-verify after a completed copy.
         vt = ProgressTracker(VERIFY_FLOW)
@@ -1259,6 +1341,7 @@ KIND_LABELS = {
     "backup-decrypt": "Backup (decrypted)",
     "decrypt": "Decrypt image",
     "recover": "Recover journal",
+    "resume-verification": "Resume verification",
     "status": "Journal status",
     "push-registry": "Push xRegistry",
     "selftest": "Selftest",

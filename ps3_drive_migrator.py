@@ -650,8 +650,12 @@ def _run_cli_capture(cli: Path, args: list) -> tuple[int, str, str]:
     return r.returncode, r.stdout, r.stderr
 
 
-def _stream_cli(cli: Path, args: list, log_path: Path | None = None) -> tuple[int, dict | None, list]:
-    """Run CLI with --json and pretty-print NDJSON events. Returns (exit, final_result_event, raw_lines)."""
+def _stream_cli(cli: Path, args: list, log_path: Path | None = None,
+                echo_events: bool = False) -> tuple[int, dict | None, list]:
+    """Run CLI with --json and pretty-print NDJSON events. Returns (exit, final_result_event, raw_lines).
+
+    Set echo_events only for front-ends that consume the native NDJSON stdout.
+    """
     proc = subprocess.Popen([str(cli)] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, bufsize=1, errors="replace", creationflags=_NO_WINDOW)
     events = []
@@ -667,6 +671,8 @@ def _stream_cli(cli: Path, args: list, log_path: Path | None = None) -> tuple[in
                 events.append(line)
                 if logf:
                     logf.write(line + "\n"); logf.flush()
+                if echo_events:
+                    print(line, flush=True)
                 try:
                     ev = json.loads(line)
                 except Exception:
@@ -1762,6 +1768,30 @@ DONE. Next steps:
     return 0
 
 
+def cmd_resume_verification(args) -> int:
+    _require_admin()
+    cli = ensure_cli(args.cli)
+    journal = Path(args.journal).resolve()
+    args_list = ["direct-resume-verification", "--journal", str(journal), "--json"]
+    if args.event_log:
+        args_list += ["--event-log", str(Path(args.event_log).resolve())]
+    if args.cancel_file:
+        args_list += ["--cancel-file", str(Path(args.cancel_file).resolve())]
+    args_list += ["--heartbeat-seconds", "5", "--progress-interval-ms", "1000"]
+    print("Running resumed verification (direct-resume-verification) ...")
+    rc, final, _ = _stream_cli(cli, args_list, echo_events=args.echo_events)
+    if rc == 0 and final and final.get("data", {}).get("exitCode") == 0:
+        print("VERIFICATION RESUME OK")
+        return 0
+    if rc == 131:
+        print("VERIFICATION PAUSED (exit 131) - incomplete; resume again or recover the journal.")
+    else:
+        print("VERIFICATION RESUME FAILED / incomplete, exit", rc)
+    # A zero process exit without a successful terminal result is a reporting
+    # failure, never proof that verification committed successfully.
+    return rc if rc != 0 else 6
+
+
 def cmd_recover(args) -> int:
     _require_admin()
     cli = ensure_cli(args.cli)
@@ -2338,6 +2368,15 @@ def build_parser():
     p.add_argument("--user", default="anonymous"); p.add_argument("--password", default="")
     p.add_argument("--registry-src"); p.add_argument("--registry-dst"); p.add_argument("--registry")
     p.set_defaults(func=cmd_push_registry)
+
+    p = sub.add_parser("resume-verification")
+    p.add_argument("--journal", required=True)
+    p.add_argument("--cli")
+    p.add_argument("--event-log", help="fresh native NDJSON event log (outside the journal)")
+    p.add_argument("--cancel-file", help="fresh, unused cancellation marker")
+    p.add_argument("--echo-events", action="store_true",
+                   help="echo raw native NDJSON stdout for GUI progress consumers")
+    p.set_defaults(func=cmd_resume_verification)
 
     p = sub.add_parser("recover")
     p.add_argument("--journal", required=True); p.add_argument("--cli")
