@@ -1,0 +1,55 @@
+MIT License
+
+Copyright (c) 2026 PS3 Drive Migrator contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+This repository is a wrapper around PS3HDDTool CLI v1.4.0
+(file-system migration engine). The engine is NOT redistributed here; it is
+downloaded at runtime from its upstream release page and verified by SHA-256.
+
+  Copyright 2026 Mena/PhenomMod/Pheeeeenom and upstream contributors.
+  Migration fork maintained by Onur Buyukcaglar (Buyukcaglar).
+  License: BSD-3-Clause AND Winter's Weak Copyleft Addendum v1.3.0
+  (SPDX: BSD-3-Clause AND LicenseRef-WNT-CPYLFT-1.3.0)
+  https://github.com/Buyukcaglar/PS3HDDTool
+
+The maintainer confirms that PS3HDDTool covered work was supplied to DeepSeek Pro
+and Kimi K3.1 Pro as implementation input. Accordingly, the affected maintained
+implementation, test, build, launch, and UI files are Derivative Works under
+clause 0 of Winter's addendum, not independent clean-room MIT code. Their per-file
+SPDX headers specify `BSD-3-Clause AND LicenseRef-WNT-CPYLFT-1.3.0`.
+
+The complete upstream `LICENSE.md`, `NOTICE.md`, `THIRD-PARTY-NOTICES.md`, and
+`DISCLAIMER.md` are retained under `licenses/PS3HDDTool/`. The MIT license above
+applies only to unrelated original material, including documentation where
+stated; it does not replace or remove the combined terms from derivative files.
+The public source repository and its build/install helpers are the Corresponding
+Covered Source Material for those derivative components and must remain available
+to recipients at no additional charge and without unreasonable barriers.
+
+See THIRD_PARTY_NOTICES.md for the full attribution inventory, including the
+Python `cryptography` package (Apache-2.0 OR BSD-3-Clause), the Python
+runtime/Tkinter (PSF licence), and the PS3 key-derivation lineage
+(einsteinx2/PS3-Reclaim-HDD-Space under the Unlicense; Berion's separately
+credited keygen script; PSDevWiki). Research artifacts under ps3re/ /
+dev_flash_493/ are NOT part of this public repository.
+

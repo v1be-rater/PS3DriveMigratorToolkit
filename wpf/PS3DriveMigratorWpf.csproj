@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SPDX-License-Identifier: BSD-3-Clause AND LicenseRef-WNT-CPYLFT-1.3.0 -->
+  <!-- PS3HDDTool derivative; upstream copyright and combined terms: licenses/PS3HDDTool/. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>PS3DriveMigratorWpf</RootNamespace>
+    <AssemblyName>PS3DriveMigratorToolkit</AssemblyName>
+    <Product>PS3 Drive Migrator Toolkit</Product>
+    <Title>PS3 Drive Migrator Toolkit</Title>
+    <Description>PS3 disk migration toolkit (native WPF front-end for ps3_drive_migrator.py).</Description>
+    <Copyright>Copyright (c) 2026 PS3 Drive Migrator contributors; Mena/PhenomMod/Pheeeeenom; Onur Buyukcaglar and upstream contributors</Copyright>
+    <Version>1.4.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Nullable>annotations</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.png" />
+  </ItemGroup>
+</Project>

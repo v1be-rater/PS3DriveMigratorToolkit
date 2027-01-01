@@ -1,0 +1,9 @@
+# PS3 Drive Migrator Toolkit — Windows prerequisites
+# Install with:  python -m pip install -r requirements.txt   (or just run setup.bat)
+#
+# cryptography is the ONLY third-party Python package this project needs.
+# Licence: Apache-2.0 OR BSD-3-Clause (dual-licensed) — see THIRD_PARTY_NOTICES.md.
+# The migration engine (PS3HDDTool CLI) is downloaded separately at first use
+# and SHA-256-verified; it is not redistributed here.
+# Pin the release-tested version; upgrade deliberately after reviewing its changelog.
+cryptography==51.0.1
