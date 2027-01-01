@@ -324,7 +324,7 @@ namespace PS3DriveMigratorWpf
             bool adm = Helper.IsAdmin();
             EnvBadge.Text = adm ? "● Administrator · environment details below" : "● Limited (not Administrator)";
             string engine = File.Exists(Path.Combine(_here, "cli", "PS3HddTool.Migrate.exe"))
-                ? "engine CLI present (hash checked at use)" : "engine CLI not downloaded (verified download on first use)";
+                ? "engine CLI present" : "bundled engine CLI (SHA-256 verified before extraction)";
             EnvStatus.Text = (adm ? "Admin: OK · " : "NOT ADMIN (required for physical disks) · ")
                 + Helper.PythonEnvironmentDescription() + " · " + engine;
         }

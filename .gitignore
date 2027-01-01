@@ -34,6 +34,7 @@ PS3UPDAT.PUP
 dev_flash_*/
 ps3re/
 *.zip
+!vendor/PS3HDDTool/*.zip
 # WPF build outputs (source lives in wpf/; publish/ is a local build artifact)
 wpf/bin/
 wpf/obj/

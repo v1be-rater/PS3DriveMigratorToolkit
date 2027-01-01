@@ -34,7 +34,10 @@ $files = @(
     'wpf/Core.cs', 'wpf/ProcessJob.cs', 'wpf/LiveBrowser.cs', 'wpf/MainWindow.xaml', 'wpf/MainWindow.xaml.cs',
     'wpf/PS3DriveMigratorWpf.csproj', 'wpf/ShotHelper.cs', 'wpf/Sign-Release.ps1',
     'wpf/Assets/app.ico', 'wpf/Assets/app.png', 'wpf/Assets/generate_logo.py',
-    'docs/images/migration-overview.png'
+    'docs/images/migration-overview.png',
+    'vendor/PS3HDDTool/README.md',
+    'vendor/PS3HDDTool/PS3HDDTool-CLI-v1.4.0-win-x64.zip',
+    'vendor/PS3HDDTool/PS3HDDTool-v1.4.0-source.zip'
 )
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'licenses') -File -Recurse |
     Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/') }
@@ -43,6 +46,18 @@ $files += Get-ChildItem -LiteralPath (Join-Path $root 'wpf\licenses') -File |
 # Focused release-safety tests are included only when their maintained filenames are present.
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'dev') -Filter 'test_release_safety_*.py' -File |
     Sort-Object Name | ForEach-Object { 'dev/' + $_.Name }
+
+$requiredArtifactHashes = @{
+    'vendor/PS3HDDTool/PS3HDDTool-CLI-v1.4.0-win-x64.zip' = 'f99c2ae51e3664ecd7e7d5b3350a766748e7d61bae83a67db2577dc83f8d4666'
+    'vendor/PS3HDDTool/PS3HDDTool-v1.4.0-source.zip' = 'bdf78ccabf50840c08149ad925d0601b31601e5be859e476572dd6e6d4c803df'
+}
+foreach ($relative in $requiredArtifactHashes.Keys) {
+    $artifact = Join-Path $root ($relative -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -ne $requiredArtifactHashes[$relative]) {
+        throw "Bundled artifact is missing or has the wrong SHA-256: $relative"
+    }
+}
 
 foreach ($relative in $files) {
     $source = Join-Path $root ($relative -replace '/', '\')
@@ -53,9 +68,14 @@ foreach ($relative in $files) {
 }
 
 $exported = Get-ChildItem -LiteralPath $destination -File -Recurse
+$allowedArchives = @(
+    (Join-Path $destination 'vendor\PS3HDDTool\PS3HDDTool-CLI-v1.4.0-win-x64.zip'),
+    (Join-Path $destination 'vendor\PS3HDDTool\PS3HDDTool-v1.4.0-source.zip')
+)
 $forbiddenNames = $exported | Where-Object {
     $_.Name -match '^(eid_root_key|xRegistry.*\.sys|idps\.bin|psid\.bin|atrac\.bin)$' -or
-    $_.Extension -in '.img', '.iso', '.zip', '.pup', '.jsonl', '.ndjson', '.part', '.log'
+    ($_.Extension -in '.img', '.iso', '.zip', '.pup', '.jsonl', '.ndjson', '.part', '.log' -and
+        $_.FullName -notin $allowedArchives)
 }
 if ($forbiddenNames) {
     throw "Private/build artifact filenames found in export: $($forbiddenNames.FullName -join ', ')"

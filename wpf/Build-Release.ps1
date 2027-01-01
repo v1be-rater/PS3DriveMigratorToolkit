@@ -41,6 +41,18 @@ New-Item -ItemType Directory -Force -Path (Join-Path $destination 'inputs') | Ou
 Copy-Item -LiteralPath (Join-Path $root 'inputs\README.md') -Destination (Join-Path $destination 'inputs\README.md') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'licenses') -Destination (Join-Path $destination 'licenses') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $root 'licenses\PS3HDDTool') -Destination (Join-Path $destination 'licenses\PS3HDDTool') -Recurse -Force
+$engineArtifacts = @{
+    'PS3HDDTool-CLI-v1.4.0-win-x64.zip' = 'f99c2ae51e3664ecd7e7d5b3350a766748e7d61bae83a67db2577dc83f8d4666'
+    'PS3HDDTool-v1.4.0-source.zip' = 'bdf78ccabf50840c08149ad925d0601b31601e5be859e476572dd6e6d4c803df'
+}
+foreach ($name in $engineArtifacts.Keys) {
+    $artifact = Join-Path $root "vendor\PS3HDDTool\$name"
+    if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant() -ne $engineArtifacts[$name]) {
+        throw "Bundled engine artifact is missing or has the wrong SHA-256: $name"
+    }
+}
+Copy-Item -LiteralPath (Join-Path $root 'vendor\PS3HDDTool') -Destination (Join-Path $destination 'vendor\PS3HDDTool') -Recurse -Force
 
 # Replace the maintained runtime copies with the exact notices from the resolved
 # runtime packs. A runtime update must never silently ship stale license text.

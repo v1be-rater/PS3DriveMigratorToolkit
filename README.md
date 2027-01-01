@@ -85,7 +85,7 @@ sparse layout and xattr while the destination keeps its full-size geometry.
   (direct SATA ideal; USB dock works — identical bridge serials are OK)
 - ~2 GB free host space for migration journal/logs, plus space for exported files, Live Browser
   edit journals, and the old-drive size if capturing a source image
-- Internet on first run (auto-downloads PS3HDDTool CLI v1.4.0, SHA-256 verified; no .NET install needed)
+- PS3HDDTool CLI v1.4.0 and its corresponding source are bundled (offline use; SHA-256 verified before extraction; no .NET install needed)
 
 ## Backup checklist (do this BEFORE removing the old drive)
 
@@ -512,7 +512,7 @@ migration-journal `status` / `recover`: a Live Browser edit journal must be reco
 --registry-src FILE     source xRegistry.sys snapshot
 --registry-dst FILE     target xRegistry.sys snapshot (if different -> ConsoleStateRestoreRequired)
 --session DIR           session folder (default: sessions/<timestamp>)
---cli PATH              path to PS3HddTool.Migrate.exe (auto-downloaded)
+--cli PATH              path to PS3HddTool.Migrate.exe (bundled copy extracted if absent)
 --yes                   skip the confirmation prompt
 --plan-only             stop after read-only plan
 --verify                run direct-verify after a successful copy (default)
@@ -774,8 +774,8 @@ Full attribution inventory: [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). 
 - **AI coding assistance:** the maintainer confirms that DeepSeek Pro and Kimi K3.1 Pro assisted with coding and that PS3HDDTool covered work was supplied to those tools as implementation input. This disclosure identifies AI-generated/assisted content; it does not imply provider endorsement or replace third-party license obligations.
 - **Derivative project code:** the affected maintained implementation, test, build, launch, and UI files carry **`BSD-3-Clause AND LicenseRef-WNT-CPYLFT-1.3.0`** SPDX headers. Under Winter clause 0, using PS3HDDTool as AI input makes the affected output derivative, not independent clean-room MIT code. The full upstream copyright, conditions, and disclaimers are retained in [`licenses/PS3HDDTool/`](licenses/PS3HDDTool/), and this source repository provides the corresponding source and build/install helpers. Unrelated documentation remains MIT where stated — see [`LICENSE`](LICENSE).
 - **Artwork:** the console/drive logo was generated with Google Gemini Nano Banana and is procedurally recreated by `wpf/Assets/generate_logo.py`; it contains no Sony/PlayStation marks. No human authorship or exclusive generated-artwork rights are claimed. See the asset notice and applicable Google service terms.
-- **PS3HDDTool migration engine** (downloaded at runtime, SHA-256-verified, **not redistributed**): Onur Büyükçağlar (`Buyukcaglar/PS3HDDTool`), derived from Pheeeeenom/PS3HDDTool (Mena/PhenomMod/Pheeeeenom) — **BSD-3-Clause AND Winter's Weak Copyleft Addendum v1.3.0**. The complete upstream legal files are retained in [`licenses/PS3HDDTool/`](licenses/PS3HDDTool/) and also ship inside the downloaded ZIP; retain them with any redistribution.
-- **`cryptography`** (Apache-2.0 OR BSD-3-Clause), **Python/Tkinter** (PSF), **.NET/WPF** (MIT, Microsoft): user-installed runtimes, not bundled (except the .NET runtime in self-contained builds).
+- **PS3HDDTool migration engine** (bundled offline, SHA-256-verified before extraction): Onur Büyükçağlar (`Buyukcaglar/PS3HDDTool`), derived from Pheeeeenom/PS3HDDTool (Mena/PhenomMod/Pheeeeenom) — **BSD-3-Clause AND Winter's Weak Copyleft Addendum v1.3.0**. The exact v1.4.0 CLI and corresponding source archives are under [`vendor/PS3HDDTool/`](vendor/PS3HDDTool/). Complete upstream legal files are retained in [`licenses/PS3HDDTool/`](licenses/PS3HDDTool/), and dependency licenses ship inside the CLI ZIP; retain all of them with any redistribution.
+- **`cryptography`** (Apache-2.0 OR BSD-3-Clause) and **Python/Tkinter** (PSF): user-installed. **.NET/WPF** (MIT, Microsoft): bundled only in self-contained builds and inside the self-contained PS3HDDTool CLI, with their respective notices.
 - Public PS3 key-derivation lineage: einsteinx2 *PS3-Reclaim-HDD-Space* (Unlicense), Berion’s keygen script, psdevwiki. These references and compatibility testing do not replace the PS3HDDTool combined-license obligations for the derivative implementation.
 - **Not affiliated with, endorsed by, or certified by Sony Interactive Entertainment.** “PS3” / “PlayStation” are trademarks of their respective owners, used nominatively only.
 

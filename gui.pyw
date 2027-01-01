@@ -791,7 +791,7 @@ class MigratorGUI(tk.Tk):
         bits.append("Admin: OK" if r["admin"] else "NOT ADMIN (elevate for disks)")
         bits.append("Python " + r["python"] + ("+" if r["python_ok"] else "! need 3.10+"))
         bits.append("cryptography " + (r["cryptography"] or "missing"))
-        bits.append("Engine CLI: " + ("found" if r["cli_path"] else "will download at first migrate"))
+        bits.append("Engine CLI: " + ("found" if r["cli_path"] else "verified bundled archive extracts at first migrate"))
         self.env_var.set(" · ".join(bits))
         self.env_badge.configure(text="● Ready" if (r["admin"] and r["python_ok"] and r["cryptography_ok"])
                                  else "● Check environment")

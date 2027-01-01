@@ -46,9 +46,10 @@ Include: affected version/commit, steps to reproduce, and the impact you observe
   you explicitly use **Push xRegistry**, which sends it (and optional ATRAC data) over unencrypted FTP
   to the PS3 IP you enter; use that feature only on a trusted network. `inputs/` plus `gui_settings.json`
   are git-ignored. Never commit these secrets, attach them to issues, or share session folders containing them.
-- The migration engine (`PS3HDDTool CLI`, downloaded at first use) is
-  SHA-256-verified before extraction. Keep `cli/` private; a tampered copy
-  there would defeat that check.
+- The bundled migration engine (`PS3HDDTool CLI` v1.4.0) is SHA-256-verified
+  before its first offline extraction. Keep the installation and `cli/` private;
+  tampered extracted files or an explicit `--cli` path are not authenticated by
+  that archive check.
 - Session logs, Live Browser listings/previews/exports, and edit journals may contain
   file paths, account directory names, filenames, file contents, disk model/serial,
   image paths, and raw filesystem metadata. Exported saves or licences can also be

@@ -8,14 +8,14 @@ Start with a **private** GitHub repository. First create a clean allowlisted exp
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Export-Source.ps1 -OutputDir C:\release-export\PS3DriveMigrator
 ```
 
-Review every exported file and its `SHA256SUMS.txt`, then initialize the repository only in that clean export. Review `git status --short` and `git ls-files` before every commit. The repository `.gitignore` excludes console inputs, sessions, journals, disk images, downloaded CLI files, build outputs, screenshots, and local diagnostic probes. Only the maintained synthetic tests under `dev/` are included by default.
+Review every exported file and its `SHA256SUMS.txt`, then initialize the repository only in that clean export. Review `git status --short` and `git ls-files` before every commit. The repository `.gitignore` excludes console inputs, sessions, journals, disk images, extracted CLI files, build outputs, screenshots, and local diagnostic probes; it explicitly includes only the two reviewed upstream archives under `vendor/PS3HDDTool/`. Only the maintained synthetic tests under `dev/` are included by default.
 
 Never publish `eid_root_key`, derived keys, `xRegistry.sys`, IDPS/PSID, ATRAC data, raw images, unreviewed sessions/journals, or user exports. Review source and documentation for personal paths, disk serials, account names, IP addresses, and secrets. Enable GitHub secret scanning and push protection before the first public push.
 
 ## 2. Verify source and legal files
 
 - [ ] `LICENSE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `PRIVACY.md`, and `SIGNING.md` are present.
-- [ ] PS3HDDTool remains a runtime download. Before bundling its CLI, secure the exact Corresponding Covered Source Material/build helpers and a simultaneous no-charge, version-pinned source offer; retain its complete third-party legal tree and satisfy both BSD-3-Clause and Winter Weak Copyleft obligations.
+- [ ] The exact PS3HDDTool v1.4.0 CLI and Corresponding Covered Source Material/build helpers are bundled under `vendor/PS3HDDTool/` at no additional charge. Verify both pinned SHA-256 hashes and retain the complete third-party legal tree to satisfy both BSD-3-Clause and Winter Weak Copyleft obligations.
 - [ ] The verbatim upstream legal bundle is present under `licenses/PS3HDDTool/` in source and binary packages. PS3HDDTool was supplied to DeepSeek Pro and Kimi K3.1 Pro as implementation input; all affected maintained implementation, test, build, launch, and UI files carry the combined SPDX identifier. The public source repository must contain their complete Corresponding Covered Source Material and build/install helpers, available simultaneously, at no extra charge and without unreasonable barriers.
 - [ ] A self-contained WPF binary package includes the exact resolved .NET runtime-pack licence/third-party notices, the complete PS3HDDTool legal bundle, and this project's notices. Never distribute raw `wpf/publish/` output; use only the reviewed staging directory produced by `wpf/Build-Release.ps1`.
 - [ ] No Sony firmware, console keys, game/save data, registry dumps, or unlicensed artwork is included.

@@ -3,8 +3,9 @@
 
 This file documents third-party projects and dependencies used by this toolkit,
 their verified licences, and attribution requirements. **No console keys,
-xRegistry dumps, Sony firmware, game content, disk images, or PS3HDDTool
-binaries are distributed in this repository.**
+xRegistry dumps, Sony firmware, game content, or disk images are distributed
+in this repository.** The exact PS3HDDTool CLI and corresponding source archives
+are redistributed under `vendor/PS3HDDTool/` with their required notices.
 
 > **Unofficial community tool. Not affiliated with, endorsed by, or certified
 > by Sony Interactive Entertainment.** “PS3”, “PlayStation” and related names
@@ -55,7 +56,7 @@ and the PS3HDDTool XTS-128 test vector. No third-party UFS2 library is bundled.
 Those compatibility checks validate behavior; they do not alter the confirmed
 derivative classification or its combined-license requirements.
 
-## 2. PS3HDDTool migration engine — downloaded at runtime, NOT redistributed
+## 2. PS3HDDTool migration engine — bundled with corresponding source
 
 - Project: <https://github.com/Buyukcaglar/PS3HDDTool> (fork maintaining the
   migration CLI), derived from <https://github.com/Pheeeeenom/PS3HDDTool>.
@@ -67,18 +68,20 @@ derivative classification or its combined-license requirements.
   — BSD 3-Clause License **plus** Winter's Weak Copyleft Addendum v1.3.0
   (WinterSys / WinterizedFire, <https://codeberg.org/WinterSys/WNT-CPYLFT>).
   It is *not* BSD-only or MIT relicensed.
-- Runtime behaviour: `ps3_drive_migrator.py ensure_cli()` downloads
-  `PS3HDDTool-CLI-v1.4.0-win-x64.zip` from the project's GitHub release and
-  checks its SHA-256 (`f99c2ae51e3664ecd7e7d5b3350a766748e7d61bae83a67db2577dc83f8d4666`)
-  before extraction to `cli/`. `cli/` is git-ignored.
-- Conservative project policy when wrapping (not redistributing): retain the
-  upstream copyright and licence notices, link to the upstream project, and keep
-  the licence files shipped inside the downloaded ZIP. A verbatim legal bundle is
-  also maintained in this source package under `licenses/PS3HDDTool/` and copied
-  into binary staging by `wpf/Build-Release.ps1`. A genuinely independent wrapper
-  that never conveys Covered Work does not itself trigger every upstream
-  redistribution clause; actual derivative material or source/binary
-  redistribution does.
+- Bundled behaviour: `ps3_drive_migrator.py ensure_cli()` verifies the exact
+  `vendor/PS3HDDTool/PS3HDDTool-CLI-v1.4.0-win-x64.zip` against SHA-256
+  (`f99c2ae51e3664ecd7e7d5b3350a766748e7d61bae83a67db2577dc83f8d4666`) before
+  offline extraction to `cli/`. The extracted directory is git-ignored.
+- Corresponding source: the unmodified upstream
+  `PS3HDDTool-v1.4.0-source.zip` (SHA-256
+  `bdf78ccabf50840c08149ad925d0601b31601e5be859e476572dd6e6d4c803df`) is distributed
+  alongside the CLI at no additional charge and without an access barrier. Both
+  archives and their hashes are documented in `vendor/PS3HDDTool/README.md`.
+- Redistribution compliance: the upstream copyright and combined licence remain
+  visible under `licenses/PS3HDDTool/`; the CLI ZIP retains its own legal files,
+  dependency inventory, runtime notices, and third-party licence texts. Binary
+  staging copies the same CLI/source archives and legal bundle. No upstream or
+  Sony endorsement is claimed.
 - The confirmed derivative Toolkit components retain the complete BSD-3-Clause
   and Winter addendum notices and provide their Corresponding Covered Source
   Material through the complete public source repository at no additional charge
@@ -91,9 +94,9 @@ derivative classification or its combined-license requirements.
   Keep the upstream dependency inventory and third-party notices as well.
 - Upstream notices: `licenses/PS3HDDTool/LICENSE.md`, `NOTICE.md`,
   `THIRD-PARTY-NOTICES.md`, and `DISCLAIMER.md` (copied unchanged from the
-  downloaded CLI ZIP / upstream repository).
+  bundled CLI ZIP / upstream repository).
 
-## 3. Runtimes and libraries (user-installed, not bundled)
+## 3. Runtimes and libraries (user-installed except documented self-contained bundles)
 
 | Component | Licence | Notes |
 |---|---|---|
@@ -102,10 +105,11 @@ derivative classification or its combined-license requirements.
 | `cryptography` (`requirements.txt`, release-tested pin `51.0.1`) | **Apache-2.0 OR BSD-3-Clause** (dual-licensed) | <https://github.com/pyca/cryptography/blob/main/LICENSE> (`LICENSE.APACHE2` / `LICENSE.BSD`); OpenSSL dependency has its own Apache-2.0 licence |
 | .NET 10 LTS / WPF (Toolkit GUI) | MIT (Microsoft) | <https://github.com/dotnet/wpf> |
 
-This project does not bundle these components except for the .NET runtime
-inside **self-contained** WPF builds (`dotnet publish -r win-x64
---self-contained`). Exact licence and third-party notices from the resolved
-.NET runtime packs are copied into binary packages by `wpf/Build-Release.ps1`;
+The bundled PS3HDDTool CLI is self-contained and includes its .NET runtime plus
+exact runtime/dependency notices under its `third-party-licenses/` directory.
+Self-contained WPF builds (`dotnet publish -r win-x64 --self-contained`) also
+include the .NET runtime. Exact licence and third-party notices from the resolved
+WPF runtime packs are copied into binary packages by `wpf/Build-Release.ps1`;
 maintained copies under `wpf/licenses/` are retained for source review. Raw
 `wpf/publish/` output is not a release package. Users install Python +
 `cryptography` themselves (`python -m pip install -r requirements.txt`, or run `setup.bat`).
@@ -158,7 +162,7 @@ ignored in any directory, not only `inputs/`): `eid_root_key`, `*derived*key*.bi
 `xRegistry*.sys`, `idps.bin`, `psid.bin`, `atrac.bin`, `*.jsonl`, `*.ndjson`,
 `backup-*.bin`, `gui_settings.json`, `sessions/`, `cli/`, `*.img`, `*.zip`, `wpf/bin/`,
 `wpf/obj/`, `wpf/publish*/`, `dev/gui_preview*/`, `dev/*.png`, `dev/*.txt`,
-`dev/editor_journal/`, `dev/live-browser-test-work/`, `dev/large-upload-test-work/`, `dev/tree-upload-test-work/`, `dev/delete-test-work/`, and `dev/physical-*/`.
+`dev/editor_journal/`, `dev/live-browser-test-work/`, `dev/large-upload-test-work/`, `dev/tree-upload-test-work/`, `dev/delete-test-work/`, and `dev/physical-*/`. The only committed ZIPs are the two reviewed upstream artifacts under `vendor/PS3HDDTool/`.
 The committed `.gitignore` covers these;
 run `git status` and confirm only source/docs are staged. Review screenshots and
 any exported files separately for local paths, disk serials, account data, and

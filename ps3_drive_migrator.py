@@ -40,7 +40,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -57,10 +56,7 @@ HERE = Path(__file__).resolve().parent
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 CLI_TAG = "v1.4.0"
-CLI_ZIP_URL = (
-    "https://github.com/Buyukcaglar/PS3HDDTool/releases/download/v1.4.0/"
-    "PS3HDDTool-CLI-v1.4.0-win-x64.zip"
-)
+CLI_ZIP_NAME = "PS3HDDTool-CLI-v1.4.0-win-x64.zip"
 CLI_ZIP_SHA256 = "f99c2ae51e3664ecd7e7d5b3350a766748e7d61bae83a67db2577dc83f8d4666"
 
 SEED_ATA_DATA = bytes.fromhex("D92D65DB057D49E1A66F2274B8BAC50883844ED756CA79516362EA8ADAC60326")
@@ -627,15 +623,15 @@ def ensure_cli(explicit=None) -> Path:
     p = find_cli(explicit)
     if p:
         return p
-    dest = HERE / "cli"
-    dest.mkdir(parents=True, exist_ok=True)
-    zpath = dest / "PS3HDDTool-CLI-v1.4.0-win-x64.zip"
-    print(f"Downloading PS3HDDTool CLI {CLI_TAG} ...")
-    urllib.request.urlretrieve(CLI_ZIP_URL, zpath)
+    zpath = HERE / "vendor" / "PS3HDDTool" / CLI_ZIP_NAME
+    if not zpath.is_file():
+        raise SystemExit(f"Bundled PS3HDDTool CLI {CLI_TAG} archive is missing: {zpath}")
     h = hashlib.sha256(zpath.read_bytes()).hexdigest()
     if h.lower() != CLI_ZIP_SHA256:
-        zpath.unlink(missing_ok=True)
-        raise SystemExit(f"Downloaded CLI SHA-256 mismatch: {h}")
+        raise SystemExit(f"Bundled CLI SHA-256 mismatch: {h}")
+    dest = HERE / "cli"
+    dest.mkdir(parents=True, exist_ok=True)
+    print(f"Extracting bundled PS3HDDTool CLI {CLI_TAG} ...")
     with zipfile.ZipFile(zpath) as z:
         z.extractall(dest)
     exe = dest / "PS3HddTool.Migrate.exe"
@@ -2350,7 +2346,7 @@ def build_parser():
     p.add_argument("--registry-src", help="source xRegistry.sys snapshot (256 KiB)")
     p.add_argument("--registry-dst", help="target xRegistry.sys snapshot (256 KiB)")
     p.add_argument("--session", help="session folder (default: sessions/<timestamp>)")
-    p.add_argument("--cli", help="path to PS3HddTool.Migrate.exe (auto-downloaded if absent)")
+    p.add_argument("--cli", help="path to PS3HddTool.Migrate.exe (bundled copy is extracted if absent)")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation before copy")
     p.add_argument("--plan-only", action="store_true", help="stop after read-only plan")
     p.add_argument("--verify", action="store_true", help="run direct-verify after successful copy")
