@@ -31,7 +31,8 @@ $files = @(
     'wpf/App.xaml', 'wpf/App.xaml.cs', 'wpf/app.manifest', 'wpf/Build-Release.ps1',
     'wpf/Core.cs', 'wpf/ProcessJob.cs', 'wpf/LiveBrowser.cs', 'wpf/MainWindow.xaml', 'wpf/MainWindow.xaml.cs',
     'wpf/PS3DriveMigratorWpf.csproj', 'wpf/ShotHelper.cs', 'wpf/Sign-Release.ps1',
-    'wpf/Assets/app.ico', 'wpf/Assets/app.png', 'wpf/Assets/generate_logo.py'
+    'wpf/Assets/app.ico', 'wpf/Assets/app.png', 'wpf/Assets/generate_logo.py',
+    'docs/images/migration-overview.png'
 )
 $files += Get-ChildItem -LiteralPath (Join-Path $root 'licenses') -File -Recurse |
     Sort-Object FullName | ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\').Replace('\', '/') }

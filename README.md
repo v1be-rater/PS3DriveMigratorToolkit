@@ -1,5 +1,7 @@
 # PS3 Drive Migrator Toolkit
 
+<img src="wpf/Assets/app.png" alt="PS3 Drive Migrator Toolkit icon" width="72">
+
 > **Unofficial community tool. Not affiliated with, endorsed by, or certified by Sony Interactive Entertainment. “PS3” and “PlayStation” are trademarks of their respective owners; they are used here only nominatively to describe compatibility. Use at your own risk — see [Safety](#safety-rollback--recovery) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).**
 
 A **Windows 11** tool that migrates a PlayStation 3 internal drive to a larger target drive
@@ -12,6 +14,18 @@ It's a guided wrapper around the verified
 [PS3HDDTool migration engine](https://github.com/Buyukcaglar/PS3HDDTool) plus its own
 PS3 crypto / partition-table detection so it can auto-detect the console and drive
 layout for you.
+
+## What it can do
+
+- Guide PS3 HDD/SSD migration with preflight checks, progress, verification, and journal recovery.
+- Prepare a larger target without the capacity limit of a raw clone.
+- Create resumable raw or decrypted full-disk backups, and decrypt an existing raw image offline.
+- Browse, preview, and export PS3 files; opt in to bounded, journaled live edits with undo support.
+- Run read-only filesystem audits before returning a migrated or edited drive to the console.
+
+![Sanitized demonstration of the PS3 Drive Migrator Toolkit migration workspace](docs/images/migration-overview.png)
+
+*Sanitized demonstration view with synthetic drive details—no local paths, console keys, disk serials, or session data.*
 
 > Status: NAND (fat CECHA/B/C/E) path validated on a real console & drive set;
 > NOR/Slim (XTS-128) is supported by the same code paths (synthetic-tested upstream).
